@@ -1,40 +1,30 @@
-"""CALIBRATION task — hand-eye calibration sequence.
+"""CALIBRATION task: calibrate the lens in the gripper, without aligning.
 
-A three-step example showing a task whose steps are worth watching
-individually: the capture and the solve have very different durations, which
-the per-step timings on the Production tab make obvious.
+Logs the camera/processing delay, the x/y map (how the beam moves per mm of
+lens) and the focus curve, and the beam diameters reachable within
+z_limit_mm: keep target_min/max_radius_um (config.yaml, analysis_params)
+inside that range. PROD recalibrates every lens anyway; this is for setting
+up a new lens type. The lens ends where it started.
 """
 
-import time
 from typing import Dict
 
 from core import AppContext
 from devices import Device
 
+try:
+    from . import lens_cell as cell
+except ImportError:  # pragma: no cover - depends on how the workspace is loaded
+    import lens_cell as cell
+
 
 def calib(devices: Dict[str, Device], context: AppContext | None = None):
-    """Move to the calibration pose, capture, then solve and store."""
-    robot = devices["my_meca_robot"]
-    camera = devices["inspection_camera"]
-
-    if context is None:
-        robot.api.MovePose(150, 0, 250, 0, 90, 0)
-        robot.api.WaitIdle()
-        camera.api.TriggerAcquisition()
-        return
-
-    move_time_s = context.get_param("move_time_s", 0.4)
-
-    with context.step("Move to calibration pose"):
-        robot.api.MovePose(150, 0, 250, 0, 90, 0)
-        robot.api.WaitIdle()
-        time.sleep(move_time_s)
-
-    with context.step("Capture calibration image"):
-        camera.api.TriggerAcquisition()
-        camera.api.WaitForFrame()
-        time.sleep(move_time_s / 2)
-
-    with context.step("Solve and store calibration"):
-        camera.api.SolveHandEye()
-        time.sleep(move_time_s * 2)
+    with cell.step(context, "Move to beam"):
+        cell.go_to_beam(devices, context)
+    with cell.step(context, "Calibrate"):
+        cal = cell.run_calibration(devices, context)
+    if cal.reachable_d_um is not None:
+        lo, hi = cal.reachable_d_um
+        devices[cell.VISION].logger.info(
+            f"Calibration: reachable beam diameters {lo:.0f}-{hi:.0f} um "
+            f"(target radii {lo / 2:.0f}-{hi / 2:.0f} um, minus the size tolerance).")

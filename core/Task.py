@@ -171,6 +171,7 @@ class Task(threading.Thread):
         self.logger = logger
         self.task_type = task_type
         self._stop_event = threading.Event()
+        self._abort_event = threading.Event()
         self._is_finished = threading.Event()
         self.state_change_callback = state_change_callback
         self.name = f"TaskThread-{task_type.name}"
@@ -202,6 +203,8 @@ class Task(threading.Thread):
         )
 
         faulted = False
+        # context.stop_requested() / abort_requested() follow this task.
+        self.context._bind_task(self, self._stop_event.is_set, self._abort_event.is_set)
         run_id = self.context.metrics.current_run_id() if self.task_type == TaskType.PROD else None
         self.context.steps.begin_task(self.task_type.value, self._sequence_key(), run_id=run_id)
 
@@ -229,6 +232,7 @@ class Task(threading.Thread):
             # Closes any step still open on this thread's unwind path, whatever
             # the exit route (success, fault, abort, stop).
             self.context.steps.end_task()
+            self.context._unbind_task(self)
             self._is_finished.set()
             if not faulted:
                 # Only transition to READY if no FAULT was set during execution
@@ -450,6 +454,7 @@ class Task(threading.Thread):
         not prevent the remaining devices from being aborted.
         """
         self.logger.warning(f"[{self.name}] Aborting task immediately!")
+        self._abort_event.set()
         self._stop_event.set()
         for device in self.devices.values():
             if self._is_detached(device.device_id):

@@ -538,6 +538,10 @@ register_device(DeviceSpec(
         "rate_hz": _p("float", 5.0, "analysis rate ceiling"),
         "capture_timeout_s": _p("float", 2.0, "seconds to wait for each frame"),
         "fault_on_error": _p("bool", False, "an analysis exception faults the cell"),
+        "params_file": _p("path", None, "YAML of analysis params saved from the Features dialog, "
+                                        "applied over analysis_params at INITIALIZE"),
+        "editable_params": _p("any", None, "params the Features dialog shows: a list of names, "
+                                           "or name -> {min, max, choices, unit, group, description, type}"),
     },
     aliases=("vision", "cv"),
     doc="Computer-vision analysis on the frames of a camera device.",

@@ -11,6 +11,8 @@ Users can define their cell configuration in `config.yaml`, and the app will aut
 
 Users can build their own application logic in `app_logic/` and trigger it via the web UI, while the core framework handles all device management, state transitions, and fault monitoring.
 
+In this repository `app_logic/` holds the **laser lens alignment demo** (Meca500 + Tulip gripper + GigE camera; see `CLAUDE.md`). The hardware-free simulated pick / inspect / place template it replaced is in [`examples/simulated_cell`](examples/simulated_cell) (`python app.py --workspace examples/simulated_cell`); the test suite runs against it.
+
 ---
 
 ## Table of Contents
@@ -552,6 +554,22 @@ def setup(hub, devices):
 
 The Live panel shows the raw and processed images as thumbnails, with the state, rate, timing, errors and the one-line `data` values. Its `last_ok` point lights when the last verdict was OK.
 
+### Editing params from the UI
+
+List the params worth tuning live under `editable_params:` and the device gets a **Features…** dialog (Settings > Devices), like a camera's:
+
+```yaml
+  vision:
+    ...
+    params_file: "analysis_params.yaml"   # Save writes here; applied over analysis_params at every INITIALIZE
+    editable_params:                      # a list of names, or name -> spec
+      threshold: {min: 0, max: 255, group: Detection, description: "..."}
+      channel: {choices: [luma, red, green, blue, max]}
+      stretch: {}                         # type from its value in analysis_params
+```
+
+A spec may set `min`, `max`, `choices`, `unit`, `group`, `description`, `display_name`, and `type` (`bool`, `int`, `float`, `str`) for a param not set in `analysis_params`. **Apply** hands the new value to the analysis from the next frame, **Save** merges the unsaved changes into `params_file` (which then wins over `config.yaml`; delete it to go back), **Discard** restores the previous values, **Forget** drops a param from the file on the next Save. Changes are refused while a task runs.
+
 ### Errors, faults and abort
 
 - **An exception in the analysis** is counted and shown in the Live panel (`errors`, `last_error`). The raw image keeps updating, and the processed image and result keep their last good values. With `fault_on_error: true` the device also faults, which faults the cell until **Clear faults**.
@@ -605,6 +623,8 @@ All state transitions are protected by a `threading.Lock`.
 | **Use case** | Planned end-of-run | Emergency / device fault |
 
 A device fault detected by the monitor thread automatically triggers an **abort**.
+
+Task code that loops or waits on something other than a robot (a camera, a sensor) can poll both: `context.stop_requested()` (True after STOP or ABORT: end at a safe point) and `context.abort_requested()` (True after ABORT only: send no further move). Both are False outside a task.
 
 ---
 
@@ -937,13 +957,17 @@ devices/
     TulipGripper.py           # Percipio Tulip gripper (text protocol, Ethernet or USB serial)
     api/                      # Low-level device protocol implementations
 
-app_logic/
+app_logic/                    # The laser lens alignment demo
     config.yaml               # Devices, manual actions, step sequences
-    context.yaml              # Optional params/variables (Variables tab)
-    home.py                   # HOME task — move all robots to home positions
-    shipment.py               # SHIPMENT task — move robots to storage positions
-    prod.py                   # PROD task — looped production sequence
-    calib.py                  # CALIBRATION task — calibration sequence (if needed)
+    context.yaml              # Poses, speeds, alignment settings; held_lens / next_slot
+    home.py                   # HOME task — park above the lens holder
+    shipment.py               # SHIPMENT task — park, open the gripper if empty
+    prod.py                   # PROD task — one lens per cycle: pick, calibrate, align, return
+    calib.py                  # CALIBRATION task — calibrate the held lens only
+    manual_actions.py         # Pick up / Drop off / Align once / target controls
+    lens_cell.py              # Shared robot, gripper and alignment helpers
+    beam_analysis.py          # The vision device's analysis: beam edge fit, targets, display
+    beam_alignment.py         # Calibration and alignment algorithm (reads the analysis data)
 
 templates/index.html          # Single-page web UI (Jinja2)
 static/css/app.css            # Styles
@@ -953,6 +977,7 @@ static/js/app.js              # UI logic (fallback polling when the stream is do
 tests/                        # pytest suite (simulated devices, no hardware)
 examples/gige_live_view/      # Example workspace: a GigE camera's live feed in the custom view
 examples/gige_cv_analysis/    # Example workspace: CV analysis (cv_process) with a prototype blob finder
+examples/simulated_cell/      # Simulated pick / inspect / place template (used by the tests)
 
 logs/
     app/                      # Rotating logs for Flask + ApplicationController

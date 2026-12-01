@@ -1,0 +1,323 @@
+# Simulated template cell (pick / inspect / place), no hardware needed.
+#
+#   python app.py --workspace examples/simulated_cell
+#
+# It used to be the repo's default app_logic/; the test suite runs against it.
+
+title: "Simulated cell (template)"
+
+# config.yaml
+#
+# Declare every device used by the application under the `devices` key.
+# Each entry has a unique name (used as the device_id in code) and a `type`
+# that tells the ApplicationController which driver class to instantiate.
+#
+# Entries are checked at startup (devices/registry.py): an unknown type, a
+# missing required value or a wrong value type is an error that blocks
+# INITIALIZE; an unknown key (usually a typo) is a warning and is ignored. Both
+# are listed in a banner at the top of the UI.
+#
+# Any entry may also carry:
+#   enabled: false               # keep it in the file without creating the device
+#
+# A workspace can bring its own driver (a Device subclass importable from the
+# workspace folder); every other key is passed to its constructor:
+#   type: "custom"
+#   driver: "my_package.my_module:MyDevice"
+#
+# ============================================================
+# SUPPORTED DEVICE TYPES — copy, uncomment and fill in values
+# ============================================================
+#
+# --- Mecademic Robot (MecaRobot) ---
+#   type: "mecademic"
+#   ip_address: "192.168.0.100"     # IP address of the robot controller
+#
+# --- Asyril Eye+ Feeder (AsyrilEyePlus) ---
+#   type: "asyril"
+#   ip_address: "192.168.0.50"      # IP address of the Eye+ controller
+#   recipe: 63083                   # Recipe identifier (integer)
+#   port: 7171                      # TCP port (optional, default: 7171)
+#
+# --- Arduino / Firmata I/O board (ArduinoBoard) ---
+#   type: "arduino"
+#   port: "COM3"                    # Serial port the Arduino is connected to
+#
+# --- Planar Motor System (PlanarMotor) ---
+#   type: "planarmotor"
+#   ip_address: "192.168.10.200"    # IP address of the PMC controller
+#
+# --- Moxa ioLogik E1212 Remote I/O (IoLogikE1212) ---
+#   type: "iologik"
+#   ip_address: "192.168.127.254"   # IP address of the ioLogik unit
+#   port: 502                       # Modbus TCP port (optional, default: 502)
+#   slave_id: 1                     # Modbus slave/unit ID (optional, default: 1)
+#
+# --- Brainboxes ED Digital I/O (BrainboxesEDDigital) ---
+#   type: "brainboxes_ed_digital"
+#   ip_address: "192.168.0.74"      # Device IP address
+#   address: 1                       # ED address (optional, default: 1)
+#   port: 9500                       # TCP port (optional, default: 9500)
+#   timeout: 5.0                     # seconds (optional)
+#
+# --- LMI Gocator 3D Sensor (LMISensor) ---
+#   type: "lmi"
+#   ip_address: "127.0.0.1"
+#   control_port: 8190   # optional
+#   data_port: 8190      # optional
+#   health_port: 8190    # optional
+#   delimiter: ","      # optional — must match GoPxL setting
+#   terminator: "\r\n"  # optional — must match GoPxL setting
+#
+# --- GigE Vision Camera (GigEVisionDevice) ---
+#   type: "gige_camera"
+#   cti_path: "C:/Program Files/Teledyne/Spinnaker/cti64/vs2015/Spinnaker_GenTL_v140.cti"
+#   # In the Docker image: "/opt/spinnaker/lib/spinnaker-gentl/Spinnaker_GenTL.cti"
+#   camera_index: 0              # optional, default: 0
+#   autostart_stream: false      # optional, default: false
+#   features:                    # optional — GenICam features written at every INITIALIZE,
+#     ExposureAuto: "Off"        #   in this order, before the stream starts. Names are the
+#     ExposureTime: 20000.0      #   camera's own; change them at runtime from code with
+#     Gain: 3.0                  #   camera.set_feature("ExposureTime", 5000.0)
+#   features_file: "camera_features.yaml"  # optional, instead of features: — a YAML the app reads at
+#                                #   every INITIALIZE and rewrites from Settings > Devices > Features > Save
+#   trigger: "off"               # optional — "off" (free-run), "software" (one TriggerSoftware per
+#                                #   frame) or "hardware" (a pulse on an input line starts each frame)
+#   trigger_source: "Line0"      # optional — hardware trigger input line
+#   trigger_activation: "RisingEdge"  # optional — RisingEdge, FallingEdge, AnyEdge, LevelHigh, LevelLow
+#
+# --- Simulated camera (SimulatedCamera) — no hardware required ---
+#   A moving test pattern behind the same capture_frame_8bit() as gige_camera.
+#   type: "simulated_camera"     # alias: "test_pattern_camera"
+#   width: 1600                  # optional, pixels
+#   height: 1200                 # optional, pixels
+#   fps: 15                      # optional, frame rate ceiling
+#   fail_to_connect: false       # optional — raise on initialize(), to test FAULTED path
+#   features:                    # optional — same contract as gige_camera:
+#     ExposureTime: 10000        #   µs, 100-1000000: scales the brightness
+#     Gain: 0                    #   dB, 0-24: scales the brightness
+#     PixelFormat: "RGB8"        #   or "Mono8"; locked while streaming
+#   features_file: "camera_features.yaml"  # optional, instead of features: (see gige_camera)
+#   trigger: "off"               # optional — as gige_camera; "hardware" pulses at fps
+#
+# --- Computer-vision processing (CVProcessDevice) ---
+#   Runs a workspace function on each frame of a camera device and keeps the
+#   last raw image, processed image and result (see examples/gige_cv_analysis).
+#   type: "cv_process"           # aliases: "vision", "cv"
+#   camera: "camera"             # name of a gige_camera / simulated_camera device above
+#   analysis: "blob_analysis:analyze"   # "module:function": blob_analysis.py in the workspace
+#                                #   folder or in app_logic/ (the Docker image's layout)
+#   analysis_params:             # optional — passed to the function as `params`
+#     threshold: 175
+#   autostart: false             # optional — true: start analysing at every INITIALIZE
+#   rate_hz: 5.0                 # optional — analysis rate ceiling
+#   capture_timeout_s: 2.0       # optional — seconds to wait for each frame
+#   fault_on_error: false        # optional — true: an exception in the analysis faults the cell
+#   params_file: "analysis_params.yaml"  # optional — params saved from the Features dialog,
+#                                #   applied over analysis_params at every INITIALIZE
+#   editable_params:             # optional — params the Features dialog (Settings > Devices) shows:
+#     threshold: {min: 0, max: 255}   #   a list of names, or name -> {min, max, choices, unit,
+#                                #   group, description, display_name, type}
+#
+# --- Thorlabs PM-series Power Meter (ThorlabsPowerMeter) ---
+#   PM100A/D/USB, PM101-103, PM16x, PM400, PM5020, ... over USB (or TCPIP).
+#   type: "thorlabs_pm"          # alias: "thorlabs_power_meter"
+#   resource: "USB0::0x1313::0x8078::P0012345::INSTR"  # optional — omit to auto-detect
+#                                #   the only meter attached (fails if there are several)
+#   backend: "@py"               # optional — PyVISA backend; omit to use the VISA
+#                                #   runtime if installed, else pyvisa-py
+#   timeout_ms: 5000             # optional — raise it for averaging above ~1500
+#   wavelength: 1064             # optional, nm — set at every Initialize
+#   averaging: 10                # optional — samples per reading (~3 ms each on PM100x)
+#   power_unit: "W"              # optional — "W" or "DBM"; the meter keeps its last
+#                                #   unit across power cycles
+#
+# --- SmarAct MCS2 Positioner Controller (SmarActMCS2) ---
+#   Linear stages on an MCS2, over its Ethernet ASCII interface. One device per
+#   controller; task code picks the channel: stage.api.move_to_mm(0, 12.5), then
+#   stage.api.wait(0) (raises on ABORT or if the move failed).
+#   type: "smaract_mcs2"         # aliases: "mcs2", "smaract"
+#   ip_address: "192.168.1.200"
+#   port: 55551                  # optional, default: 55551
+#   timeout: 5.0                 # optional, seconds — per reply
+#   channels: [0]                # optional — channels used; default: all. Each must
+#                                #   have a sensor
+#   reference: "if_needed"       # optional — at Initialize: "if_needed" (only channels
+#                                #   not referenced yet), "always", or "never"
+#   reference_reverse: false     # optional — start the reference search in reverse
+#   reference_timeout_s: 120     # optional — per channel
+#   velocity_mm_s: 5.0           # optional — set at every Initialize
+#   acceleration_mm_s2: 50.0     # optional — set at every Initialize
+#
+# --- Percipio Robotics Tulip Gripper (TulipGripper) ---
+#   The Tulip driver box, over its text protocol v2.0 on Ethernet or USB serial.
+#   Openings in % (0 closed, 100 open). Task code: gripper.grip() / gripper.release()
+#   (wait until settled), or gripper.api.move_to(55.5). One client at a time:
+#   close AP2M first. Give ip_address OR serial_port.
+#   type: "percipio_tulip"       # aliases: "tulip_gripper", "tulip"
+#   ip_address: "200.0.0.100"    # factory default; the PC must be on 200.0.0.x
+#   port: 2000                   # optional, default: 2000
+#   serial_port: "COM4"          # instead of ip_address — USB-C virtual COM port
+#   baudrate: 115200             # optional, default: 115200 (serial only)
+#   timeout: 2.0                 # optional, seconds — per reply
+#   travel_time_s: 0.05          # optional — full open/close duration, set at
+#                                #   Initialize when different (saved to the driver's flash)
+#   open_position: 100           # optional, default: 100 — % used by release()
+#   close_position: 0            # optional, default: 0 — % used by grip()
+#
+# --- Simulated Device (SimulatedDevice) — no hardware required ---
+#   Stands in for ANY device type above so the app can be developed/tested
+#   with no robot, feeder, or I/O hardware in the loop. Its `.api` accepts
+#   any method call (e.g. MoveJoints(...), WaitIdle()) and logs it as a
+#   no-op, so app_logic written against a real driver runs unmodified.
+#   type: "simulated"            # aliases: "dummy", "fake"
+#   connect_delay: 0.5           # optional, seconds — simulate connection latency
+#   fail_to_connect: false       # optional — raise on initialize(), to test FAULTED path
+#   fail_rate: 0.0               # optional, 0-1 — chance `faulted` flips True per check
+#   info:                        # optional — static info dict shown in the UI
+#     model: "SimulatedMecaRobot"
+#     serial_number: "SIM-0001"
+#
+# ============================================================
+# CONTEXT — params & variables (optional)
+# ============================================================
+#
+# Params (tunable inputs) and variables (runtime values) shared by every task
+# function through `context`, and edited from the Variables tab. They are
+# declared in a separate file, by default `context.yaml` next to this one.
+#
+# Top-level key (optional):
+#   context_file: "context.yaml"    # relative to this file's folder
+#
+# Without a context file the app runs normally: context.get_param("x", default)
+# returns the default, the Variables tab explains how to add one, and step
+# tracking and production metrics are unaffected.
+#
+# context_file: "context.yaml"
+
+# ============================================================
+# PRODUCTION HISTORY (optional)
+# ============================================================
+#
+# Every archived PROD run and every finished cycle (with its step timeline) is
+# saved under logs/history/<workspace folder>/ as JSON Lines, so the
+# Production tab's History survives restarts and can be exported as CSV.
+# Local files only. Defaults shown:
+#
+# history:
+#   enabled: true
+#   retention_days: 30           # cycle files older than this are deleted at startup
+
+# ============================================================
+# EXAMPLE CELL — simulated devices, no hardware needed
+# ============================================================
+# Everything below runs out of the box: all three devices are
+# `type: "simulated"`, so INITIALIZE connects instantly and the PROD loop runs
+# a full pick / inspect / place cycle with no robot, feeder, or camera present.
+#
+# To drive real hardware, change a device's `type` and add its connection
+# fields (see the reference list above). The task logic in this folder's *.py does
+# not need to change: a SimulatedDevice's `.api` accepts any method call, so
+# `robot.api.MovePose(...)` is the same line either way.
+
+manual_actions:
+  - key: "inspect_only"
+    label: "Inspect Part"
+    description: "Run the inspection subroutine on its own, without a full pick/place cycle."
+    confirm_title: "Confirm Inspection"
+    confirm_message: "Run the inspection routine now? Ensure the cell is clear before starting."
+
+  - key: "open_gripper"
+    label: "Open Gripper"
+    description: "Release whatever the gripper is currently holding."
+    confirm_title: "Confirm Gripper Release"
+    confirm_message: "Open the gripper? Any held part will be released immediately."
+
+# ============================================================
+# SEQUENCES (optional)
+# ============================================================
+#
+# Declaring the expected step order for a task adds "Step 3 of 7", a progress
+# bar, and greyed-out upcoming steps to the UI. It is entirely optional:
+# without it, steps are still recorded, timed and shown live — you just do not
+# get a position within the sequence.
+#
+# Keys are task function names (prod_cycle, home, shipment, calib) or
+# "manual:<action_key>" for a manual action. Only top-level steps are matched;
+# steps nested inside another step are timed but do not advance the position.
+#
+# Report steps from your task logic with the context manager:
+#
+#     def prod_cycle(devices, context):
+#         with context.step("Pick part from feeder"):
+#             robot.MoveJoints(...)
+#             robot.WaitIdle()
+#         with context.step("Inspect part"):
+#             ...
+#
+# home/shipment/calib receive `context` only if they declare a second
+# parameter — existing one-argument functions keep working unchanged.
+#
+# NOTE: step names must be stable identifiers, not per-part data. Using
+# f"Pick part {serial}" creates a new timing bucket per part; the backend caps
+# this at 200 distinct names and warns, but the statistics become useless.
+#
+# The declared sequence for the shipped example. "Discard rejected part" is the
+# conditional branch taken when inspection fails, so a passing cycle stops at
+# step 4 of 5 — that is expected, not an error.
+sequences:
+  prod_cycle:
+    - Request part from feeder
+    - Pick part
+    - Inspect part
+    - Place part in tray
+    - Discard rejected part
+
+  home:
+    - Open gripper
+    - Move to home position
+
+  shipment:
+    - Open gripper
+    - Move to shipment position
+
+  calib:
+    - Move to calibration pose
+    - Capture calibration image
+    - Solve and store calibration
+
+  "manual:inspect_only":
+    - Move to inspection pose
+    - Capture and evaluate image
+
+devices:
+
+  # --- Robot ---
+  my_meca_robot:
+    type: "simulated"          # change to "mecademic" + ip_address for real hardware
+    connect_delay: 0.3         # pretend the connection takes a moment
+    info:
+      model: "SimulatedMeca500"
+      serial_number: "SIM-ROBOT-0001"
+
+  # --- Part feeder ---
+  part_feeder:
+    type: "simulated"          # change to "asyril" + ip_address/recipe for real hardware
+    connect_delay: 0.2
+    info:
+      model: "SimulatedAsyrilEyePlus"
+      serial_number: "SIM-FEEDER-0001"
+
+  # --- Inspection camera ---
+  inspection_camera:
+    type: "simulated"          # change to "gige_camera" + cti_path for real hardware
+    connect_delay: 0.2
+    info:
+      model: "SimulatedGigECamera"
+      serial_number: "SIM-CAM-0001"
+
+  # Uncomment to exercise the fault-handling path: this device randomly reports
+  # faulted, which drives the controller to FAULTED and aborts the running task.
+  # flaky_io:
+  #   type: "simulated"
+  #   fail_rate: 0.02

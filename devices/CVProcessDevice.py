@@ -32,6 +32,23 @@ dict, ``(image, data)`` or ``None``; it may take ``frame`` alone if it needs
 no params. ``examples/gige_cv_analysis/blob_analysis.py`` is a prototype to
 start from.
 
+Editable params (Settings > Devices > <device> > Features...)::
+
+      vision:
+        ...
+        params_file: "analysis_params.yaml"   # saved changes; read at every INITIALIZE,
+                                              # on top of analysis_params
+        editable_params:                      # the params the dialog shows: a list of
+          detect_snr: {min: 3, max: 200}      # names, or name -> {min, max, choices,
+          channel: {choices: [max, red]}      # unit, group, description, type}
+          show_text: {}
+
+A param's type comes from its value in analysis_params (bool, int, float, or
+str: a choice list with ``choices``), or from ``type:`` when it is not set
+there. Apply changes the params from the next frame; Save writes the unsaved
+changes to params_file; Discard puts the previous values back. Like camera
+features, writes are refused while a task runs.
+
 Every public method reads cached values under one condition, so task code,
 the custom view and the Devices tab can all use the device at once. While the
 analysis runs continuously, its loop thread is the only one reading the
@@ -41,6 +58,8 @@ camera through this device.
 from __future__ import annotations
 
 import inspect
+import math
+import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -48,6 +67,7 @@ from importlib import import_module
 from typing import Any, Callable, Dict, Optional
 
 import numpy as np
+import yaml
 
 from .Device import Device
 
@@ -59,6 +79,60 @@ IMAGE_NAMES = ("raw", "processed")
 WORKSPACE_PACKAGE = "app_logic"
 
 _ERROR_LOG_INTERVAL_S = 10.0
+
+#: editable_params ``type:`` -> the Features dialog's (GenICam) type.
+_PARAM_TYPES = {"bool": "IBoolean", "int": "IInteger", "float": "IFloat", "str": "IString"}
+_SPEC_KEYS = {"type", "min", "max", "choices", "unit", "group", "description", "display_name"}
+_FORGET = object()   # pending marker: drop the param from params_file on Save
+
+
+def _param_type(name: str, spec: dict, value: Any) -> str:
+    """The dialog type of an editable param, from ``type:``, ``choices:`` or its current value."""
+    if spec.get("choices") is not None:
+        return "IEnumeration"
+    if spec.get("type") is not None:
+        kind = str(spec["type"])
+        if kind not in _PARAM_TYPES:
+            raise ValueError(f"editable_params.{name}: type must be one of {', '.join(_PARAM_TYPES)}, got {kind!r}")
+        return _PARAM_TYPES[kind]
+    if isinstance(value, bool):
+        return "IBoolean"
+    if isinstance(value, int):
+        return "IInteger"
+    if isinstance(value, float):
+        return "IFloat"
+    if isinstance(value, str):
+        return "IString"
+    raise ValueError(f"editable_params.{name}: not in analysis_params, so give it a type "
+                     f"(bool, int, float, str) or choices")
+
+
+def _normalize_editable(editable: Any) -> Dict[str, dict]:
+    """``editable_params`` (a list of names, or name -> spec) as name -> spec."""
+    if editable is None:
+        return {}
+    if isinstance(editable, (list, tuple)):
+        editable = {str(name): {} for name in editable}
+    if not isinstance(editable, dict):
+        raise ValueError("editable_params must be a list of param names or a mapping name -> {min, max, ...}")
+    out: Dict[str, dict] = {}
+    for name, spec in editable.items():
+        spec = dict(spec or {})
+        unknown = set(spec) - _SPEC_KEYS
+        if unknown:
+            raise ValueError(f"editable_params.{name}: unknown key(s) {', '.join(sorted(unknown))} "
+                             f"(allowed: {', '.join(sorted(_SPEC_KEYS))})")
+        if spec.get("choices") is not None:
+            spec["choices"] = list(spec["choices"])
+        out[str(name)] = spec
+    return out
+
+
+def _same(a: Any, b: Any) -> bool:
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool) \
+            and not isinstance(b, bool):
+        return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
+    return a == b
 
 
 @dataclass
@@ -168,6 +242,8 @@ class CVProcessDevice(Device):
         rate_hz: float = 5.0,
         capture_timeout_s: float = 2.0,
         fault_on_error: bool = False,
+        params_file: str | None = None,
+        editable_params: Any = None,
         name: str | None = None,
     ):
         super().__init__(device_id=name or "cv_process")
@@ -183,7 +259,19 @@ class CVProcessDevice(Device):
         self._analysis_target = analysis
         self._analysis = load_analysis(analysis)
         self._pass_params = _takes_params(self._analysis)
-        self._params = dict(analysis_params or {})
+        # Params handed to the analysis: replaced as a whole (never mutated), so the
+        # loop thread always sees one consistent dict.
+        self._config_params = dict(analysis_params or {})
+        self._params = dict(self._config_params)
+        self._params_file = params_file
+        self._editable = _normalize_editable(editable_params)
+        self._param_types = {name: _param_type(name, spec, self._config_params.get(name))
+                             for name, spec in self._editable.items()}
+        self._saved_params: Dict[str, Any] = {}     # params_file contents
+        self._pending_params: Dict[str, Any] = {}   # unsaved: name -> value, or _FORGET
+        self._before_params: Dict[str, Any] = {}    # value before the first unsaved Apply
+        self._params_mtime: float | None = None
+        self._params_lock = threading.RLock()
         self._autostart = autostart
         self._rate_hz = float(rate_hz)
         self._capture_timeout_s = float(capture_timeout_s)
@@ -241,6 +329,7 @@ class CVProcessDevice(Device):
 
     def initialize(self) -> None:
         self.stop()
+        self._load_params_file()
         self._initialized = True
         self._faulted = False
         self.logger.info(f"[{self.device_id}] Ready: {self._analysis_target} on '{self._camera.device_id}'.")
@@ -525,3 +614,197 @@ class CVProcessDevice(Device):
         if name == "processed":
             return self.last_processed_image()
         raise KeyError(name)
+
+    # --- Editable params (the Features dialog) ----------------------------
+
+    @property
+    def params(self) -> dict:
+        """A copy of the params the analysis currently gets."""
+        return dict(self._params)
+
+    @property
+    def has_settings(self) -> bool:
+        return bool(self._editable)
+
+    def _load_params_file(self) -> None:
+        """analysis_params, then params_file on top (every INITIALIZE); unsaved changes are dropped."""
+        with self._params_lock:
+            saved: Dict[str, Any] = {}
+            self._params_mtime = None
+            path = self._params_file
+            if path and os.path.isfile(path):
+                try:
+                    with open(path, "r", encoding="utf-8") as fh:
+                        data = yaml.safe_load(fh)
+                except (OSError, yaml.YAMLError) as e:
+                    raise RuntimeError(f"cannot read {path}: {e}") from e
+                data = {} if data is None else data
+                if not isinstance(data, dict):
+                    raise RuntimeError(f"{path} must map param names to values")
+                saved = {str(k): v for k, v in data.items()}
+                self._params_mtime = os.path.getmtime(path)
+            self._saved_params = saved
+            self._pending_params.clear()
+            self._before_params.clear()
+            self._params = {**self._config_params, **saved}
+        if saved:
+            self.logger.info(f"[{self.device_id}] {len(saved)} analysis param(s) from "
+                             f"{os.path.basename(path)}: {saved}")
+
+    def _coerce_param(self, name: str, value: Any) -> Any:
+        if name not in self._editable:
+            raise ValueError(f"'{name}' is not an editable param of {self.device_id} (editable_params).")
+        spec, kind = self._editable[name], self._param_types[name]
+        try:
+            if kind == "IBoolean":
+                if isinstance(value, str):
+                    if value.strip().lower() not in ("true", "false", "1", "0"):
+                        raise ValueError
+                    value = value.strip().lower() in ("true", "1")
+                value = bool(value)
+            elif kind == "IInteger":
+                if isinstance(value, bool) or float(value) != int(float(value)):
+                    raise ValueError
+                value = int(float(value))
+            elif kind == "IFloat":
+                if isinstance(value, bool):
+                    raise ValueError
+                value = float(value)
+                if not math.isfinite(value):
+                    raise ValueError
+            else:
+                value = str(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{name}: {value!r} is not a valid {kind[1:].lower()}") from None
+        if kind == "IEnumeration" and value not in spec["choices"]:
+            raise ValueError(f"{name} must be one of {', '.join(map(str, spec['choices']))}, got {value!r}")
+        if spec.get("min") is not None and value < spec["min"]:
+            raise ValueError(f"{name} must be >= {spec['min']}, got {value}")
+        if spec.get("max") is not None and value > spec["max"]:
+            raise ValueError(f"{name} must be <= {spec['max']}, got {value}")
+        return value
+
+    def _set_param(self, name: str, value: Any) -> None:
+        params = dict(self._params)
+        if value is None:
+            params.pop(name, None)       # back to the analysis's own default
+        else:
+            params[name] = value
+        self._params = params
+
+    def settings(self, visibility: str = "Beginner") -> dict:
+        """The editable params by group, each with its saved and unsaved state."""
+        if visibility not in ("Beginner", "Expert", "Guru"):
+            raise ValueError(f"visibility must be Beginner, Expert or Guru, got {visibility!r}")
+        groups: Dict[str, list] = {}
+        with self._params_lock:
+            for name, spec in self._editable.items():
+                pending = self._pending_params.get(name)
+                groups.setdefault(str(spec.get("group") or "Analysis"), []).append({
+                    "name": name,
+                    "value": self._params.get(name),
+                    "type": self._param_types[name],
+                    "writable": True,
+                    "stream_locked": False,
+                    "min": spec.get("min"),
+                    "max": spec.get("max"),
+                    "inc": None,
+                    "unit": spec.get("unit"),
+                    "choices": spec.get("choices"),
+                    "display_name": spec.get("display_name") or name.replace("_", " "),
+                    "tooltip": spec.get("description") or "",
+                    "visibility": "Beginner",
+                    "in_file": name in self._saved_params,
+                    "saved": self._saved_params.get(name),
+                    "pending": name in self._pending_params,
+                    "forget": pending is _FORGET,
+                })
+            return {
+                "groups": [{"name": g, "features": f} for g, f in groups.items()],
+                "visibility": visibility,
+                "source": "file" if self._params_file else "config",
+                "file": self._params_file,
+                "can_save": bool(self._params_file),
+                "source_note": (f"Saved to {self._params_file}, applied over analysis_params at INITIALIZE"
+                                if self._params_file else
+                                "Changes last until INITIALIZE. Set params_file in config.yaml to save them."),
+                "unsaved": len(self._pending_params),
+                "saved_count": len(self._saved_params),
+            }
+
+    def write_setting(self, name: str, value: Any) -> dict:
+        """Apply: the analysis gets *value* from the next frame; the change stays unsaved."""
+        with self._params_lock:
+            value = self._coerce_param(name, value)
+            self._before_params.setdefault(name, self._params.get(name))
+            self._set_param(name, value)
+            baseline = self._saved_params[name] if name in self._saved_params else self._before_params[name]
+            if baseline is not None and _same(value, baseline):
+                self._pending_params.pop(name, None)
+            else:
+                self._pending_params[name] = value
+            self.logger.info(f"[{self.device_id}] analysis param {name} = {value!r}")
+            return {"name": name, "value": value, "unsaved": len(self._pending_params)}
+
+    def forget_setting(self, name: str) -> dict:
+        """Drop a param from params_file on the next Save (the current value stays until INITIALIZE)."""
+        with self._params_lock:
+            if not self._params_file:
+                raise ValueError("set params_file in config.yaml to save params from the UI.")
+            if name not in self._saved_params:
+                raise ValueError(f"'{name}' is not in {os.path.basename(self._params_file)}.")
+            self._pending_params[name] = _FORGET
+            return {"name": name, "unsaved": len(self._pending_params)}
+
+    def save_settings(self) -> dict:
+        """Merge the unsaved changes into params_file."""
+        with self._params_lock:
+            path = self._params_file
+            if not path:
+                raise ValueError("set params_file in config.yaml to save params from the UI.")
+            if not self._pending_params:
+                return {"saved": 0, "file": path}
+            on_disk = os.path.getmtime(path) if os.path.isfile(path) else None
+            if on_disk != self._params_mtime:
+                raise ValueError(f"{os.path.basename(path)} changed on disk: INITIALIZE to reload it, or Discard.")
+            merged = dict(self._saved_params)
+            for name, value in self._pending_params.items():
+                if value is _FORGET:
+                    merged.pop(name, None)
+                else:
+                    merged[name] = value
+            header = (f"# Analysis params of `{self.device_id}`, written by the app (Settings > Devices > "
+                      f"{self.device_id} > Features > Save).\n"
+                      "# Applied over config.yaml's analysis_params at every INITIALIZE. "
+                      "Edit by hand, then INITIALIZE.\n")
+            body = yaml.safe_dump(merged, sort_keys=False, default_flow_style=False) if merged else "{}\n"
+            folder = os.path.dirname(path)
+            temp = f"{path}.tmp"
+            try:
+                if folder:
+                    os.makedirs(folder, exist_ok=True)
+                with open(temp, "w", encoding="utf-8") as fh:
+                    fh.write(header + body)
+                os.replace(temp, path)
+            except OSError as e:
+                raise ValueError(f"cannot write {path}: {e}") from e
+            count = len(self._pending_params)
+            self._saved_params = merged
+            self._params_mtime = os.path.getmtime(path)
+            self._pending_params.clear()
+            self._before_params.clear()
+        self.logger.info(f"[{self.device_id}] {count} analysis param change(s) saved to {path}.")
+        return {"saved": count, "file": path}
+
+    def discard_settings(self) -> dict:
+        """Put every unsaved param back to its saved value, or the value it had before."""
+        with self._params_lock:
+            for name, value in self._pending_params.items():
+                if value is _FORGET:
+                    continue
+                self._set_param(name, self._saved_params[name] if name in self._saved_params
+                                else self._before_params.get(name))
+            count = len(self._pending_params)
+            self._pending_params.clear()
+            self._before_params.clear()
+        return {"discarded": count}

@@ -1,40 +1,31 @@
-"""HOME task — bring the cell to its home position.
+"""HOME task: park the robot above the lens holder.
 
-Runs on demand from the Control tab, and automatically at the start and end of
-every production run.
-
-Note the signature: ``home(devices, context=None)``. HOME, SHIPMENT and
-CALIBRATION receive ``context`` only if they declare a second parameter, so an
-existing one-argument ``def home(devices):`` keeps working unchanged — it just
-cannot report steps.
+Runs on demand from the Control tab, and at the start and end of every PROD
+run. It does NOT return a lens still in the gripper (e.g. after an ABORT): it
+parks with it and warns; use the "Drop off" manual action to put it back
+(PROD refuses to start while a lens is held).
 """
 
-import time
 from typing import Dict
 
 from core import AppContext
 from devices import Device
 
+try:
+    from . import lens_cell as cell
+except ImportError:  # pragma: no cover - depends on how the workspace is loaded
+    import lens_cell as cell
+
 
 def home(devices: Dict[str, Device], context: AppContext | None = None):
-    """Open the gripper, then move the robot to its home pose."""
-    robot = devices["my_meca_robot"]
-
-    if context is None:
-        # Called directly rather than by the task runner: no step reporting.
-        robot.api.GripperOpen()
-        robot.api.MoveJoints(0, 0, 0, 0, 0, 0)
-        robot.api.WaitIdle()
-        return
-
-    move_time_s = context.get_param("move_time_s", 0.4)
-
-    with context.step("Open gripper"):
-        robot.api.GripperOpen()
-        robot.api.WaitIdle()
-        time.sleep(move_time_s / 4)
-
-    with context.step("Move to home position"):
-        robot.api.MoveJoints(0, 0, 0, 0, 0, 0)
-        robot.api.WaitIdle()
-        time.sleep(move_time_s)
+    with cell.step(context, "Hide targets"):
+        cell.beam_analysis.enable_targets(False)
+    with cell.step(context, "Set up motion"):
+        cell.setup_motion(devices, context)
+    with cell.step(context, "Park"):
+        cell.park(devices, context)
+    held = cell.held_lens(context)
+    if held:
+        devices[cell.ROBOT].logger.warning(
+            f"HOME: the lens from slot {held} is still in the gripper. "
+            f"Use 'Drop off' to put it back before starting PROD.")

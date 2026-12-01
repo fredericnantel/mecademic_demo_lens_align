@@ -1,30 +1,24 @@
-"""SHIPMENT task — fold the cell into its transport/storage pose."""
+"""SHIPMENT task: park the robot; the gripper is opened only if no lens is held."""
 
-import time
 from typing import Dict
 
 from core import AppContext
 from devices import Device
 
+try:
+    from . import lens_cell as cell
+except ImportError:  # pragma: no cover - depends on how the workspace is loaded
+    import lens_cell as cell
+
 
 def shipment(devices: Dict[str, Device], context: AppContext | None = None):
-    """Release any held part, then move the robot to its shipment pose."""
-    robot = devices["my_meca_robot"]
-
-    if context is None:
-        robot.api.GripperOpen()
-        robot.api.MoveJoints(0, -60, 60, 0, 90, 0)
-        robot.api.WaitIdle()
-        return
-
-    move_time_s = context.get_param("move_time_s", 0.4)
-
-    with context.step("Open gripper"):
-        robot.api.GripperOpen()
-        robot.api.WaitIdle()
-        time.sleep(move_time_s / 4)
-
-    with context.step("Move to shipment position"):
-        robot.api.MoveJoints(0, -60, 60, 0, 90, 0)
-        robot.api.WaitIdle()
-        time.sleep(move_time_s)
+    with cell.step(context, "Set up motion"):
+        cell.setup_motion(devices, context)
+    with cell.step(context, "Park"):
+        cell.park(devices, context)
+    if cell.held_lens(context):
+        devices[cell.ROBOT].logger.warning("SHIPMENT: a lens is still in the gripper; "
+                                           "gripper left closed. Use 'Drop off'.")
+    else:
+        with cell.step(context, "Open gripper"):
+            devices[cell.GRIPPER].release()

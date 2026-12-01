@@ -1,8 +1,8 @@
 """Shared fixtures: a controller over a hardware-free simulated cell.
 
 Every test runs against ``SimulatedDevice`` instances declared in a temporary
-config.yaml, with the repo's own ``app_logic`` task modules (prod, home,
-manual_actions) — the same code the default workspace runs.
+config.yaml, with the simulated template's task modules (examples/simulated_cell: prod, home,
+manual_actions).
 """
 
 import os
@@ -15,6 +15,12 @@ import pytest
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
+# The simulated template cell (flat layout): its prod / home / manual_actions...
+# resolve as top-level modules, ahead of the repo's app_logic package (the lens
+# alignment demo, which needs real hardware).
+SIMULATED_CELL = os.path.join(REPO_ROOT, "examples", "simulated_cell")
+if SIMULATED_CELL not in sys.path:
+    sys.path.insert(0, SIMULATED_CELL)
 
 # Logs go to a throwaway folder, never the developer's logs/. Set before any
 # core module creates its loggers.

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Power Map | Custom View</title>
+    <title>Vision | Custom View</title>
     <!-- Brand font, colour tokens and background from the standard app. -->
     <link rel="stylesheet" href="/static/css/app.css">
     <style>
@@ -11,14 +11,11 @@
             justify-content: flex-start;
             padding: 0 16px 16px;
         }
-
-        /* Everything but the events fits exactly one browser window: the 3D
-           plots take whatever height the other rows leave. Events sit below. */
+        /* One browser window: the feeds take whatever height the rest leaves. */
         .screen {
             width: min(100%, 1800px);
-            height: 100vh;
-            height: 100dvh;
-            min-height: 640px;
+            min-height: 100vh;
+            min-height: 100dvh;
             display: flex;
             flex-direction: column;
             gap: 10px;
@@ -29,74 +26,30 @@
             margin-bottom: 0;
             padding-bottom: 10px;
         }
-
         .view-header {
             display: flex;
             flex-wrap: wrap;
-            align-items: baseline;
-            gap: 4px 14px;
+            align-items: center;
+            gap: 6px 14px;
         }
         .view-header h1 {
             margin: 0;
             font-size: 1.15em;
             color: var(--color-accent);
-            letter-spacing: 0.01em;
         }
         .view-sub {
             color: var(--color-muted);
             font-size: 0.8em;
-        }
-        .result-label,
-        .card-title,
-        .stats dt {
-            font-size: 0.72em;
-            font-weight: 700;
-            letter-spacing: 0.08em;
-            text-transform: uppercase;
-        }
-
-        /* Live readout + the two inspection results, in one row. */
-        .results-row {
-            display: grid;
-            grid-template-columns: minmax(0, 1fr) repeat(2, clamp(170px, 15vw, 280px));
-            gap: 10px;
-        }
-        /* Results: tinted the way .READY / .FAULTED tint the status box, so
-           OK / NG reads from across the stand. */
-        .card.result {
-            display: flex;
-            flex-direction: column;
-            justify-content: center;
-            gap: 4px;
-            border-width: 2px;
-            transition: background-color 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
-        }
-        .result-label { color: var(--color-muted); }
-        .result-value {
-            font-size: 2.6em;
-            font-weight: 800;
-            line-height: 1;
-            letter-spacing: 0.04em;
-            color: var(--color-muted);
-        }
-        .result-detail {
-            font-size: 0.78em;
-            color: var(--color-muted);
-            white-space: pre-line;
             font-variant-numeric: tabular-nums;
         }
-        .result.ok {
-            background: rgba(93, 239, 191, 0.12);
-            border-color: var(--color-accent-2);
-            box-shadow: 0 0 16px rgba(93, 239, 191, 0.12);
+        .view-header button {
+            margin-left: auto;
+            padding: 8px 14px;
         }
-        .result.ok .result-value { color: var(--color-accent); }
-        .result.ng {
-            background: rgba(255, 90, 107, 0.16);
-            border-color: var(--color-red);
-            box-shadow: 0 0 18px rgba(255, 90, 107, 0.22);
+        .view-header button:disabled {
+            cursor: not-allowed;
+            opacity: 0.5;
         }
-        .result.ng .result-value { color: var(--color-red); }
         .banner {
             padding: 8px 14px;
             border: 1px solid var(--color-red);
@@ -105,220 +58,343 @@
             background: rgba(255, 90, 107, 0.08);
             font-size: 0.9em;
         }
-        .card {
-            background: var(--color-panel);
-            border: 1px solid var(--color-border);
-            border-radius: var(--radius);
-            padding: 10px 14px 12px;
-            min-width: 0;
-        }
-        .card-title {
-            color: var(--color-accent-soft);
-            margin-bottom: 6px;
-        }
-        .card-title span {
-            color: var(--color-muted);
-            font-weight: 600;
-            letter-spacing: 0.02em;
-            text-transform: none;
-        }
-        canvas {
-            display: block;
-            width: 100%;
-        }
-
-        /* Live power readout */
-        .live {
-            display: grid;
-            grid-template-columns: minmax(210px, auto) minmax(190px, auto) minmax(0, 1fr);
-            gap: 28px;
-            align-items: center;
-        }
-        .power-value {
-            font-size: 2.8em;
-            font-weight: 800;
-            line-height: 1;
-            color: var(--color-accent);
-            font-variant-numeric: tabular-nums;
-            transition: color 0.15s ease;
-        }
-        .power-value .unit {
-            font-size: 0.4em;
-            font-weight: 600;
-            color: var(--color-muted);
-            margin-left: 6px;
-        }
-        .live.out .power-value { color: var(--color-red); }
-        .power-delta {
-            margin-top: 6px;
-            font-size: 0.8em;
-            color: var(--color-muted);
-            font-variant-numeric: tabular-nums;
-        }
-        .stats {
-            display: grid;
-            grid-template-columns: auto auto;
-            gap: 3px 18px;
-            margin: 0;
-            font-size: 0.95em;
-            font-variant-numeric: tabular-nums;
-        }
-        .stats dt { color: var(--color-muted); align-self: center; }
-        .stats dd {
-            margin: 0;
-            text-align: right;
-            font-weight: 700;
-        }
-        #chart-spark { height: 72px; }
-
-        /* 3D panels: fill the height left over */
-        .grid {
+        .layout {
             flex: 1;
-            min-height: 260px;
+            min-height: 0;
             display: grid;
-            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-            grid-template-rows: minmax(0, 1fr);
-            gap: 10px;
+            /* the processed feed, and the lens cell panels beside it */
+            grid-template-columns: minmax(0, 1.7fr) minmax(320px, 1fr);
+            gap: 12px;
         }
-        .grid .card {
+        @media (max-width: 1000px) {
+            .layout { grid-template-columns: minmax(0, 1fr); }
+        }
+        .side {
+            min-width: 0;
             display: flex;
             flex-direction: column;
-            min-height: 0;
-        }
-        .plot3d {
-            flex: 1 1 0;
-            min-height: 0;
-        }
-
-        .legend {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 10px;
-            font-size: 0.78em;
-            color: var(--color-muted);
-            font-variant-numeric: tabular-nums;
-        }
-        /* Same stops as powerColor() in view.js. */
-        .colorbar {
-            width: 220px;
-            height: 10px;
-            border-radius: 2px;
-            background: linear-gradient(90deg,
-                rgb(59, 184, 255) 0%, rgb(93, 239, 191) 50%,
-                rgb(255, 212, 71) 80%, rgb(255, 90, 107) 100%);
-        }
-        .legend-note { margin-left: auto; }
-
-        .events-card { width: min(100%, 1800px); }
-        .events {
-            list-style: none;
-            margin: 0;
-            padding: 0;
-            font-size: 0.85em;
-            font-variant-numeric: tabular-nums;
-        }
-        .events li {
-            display: flex;
-            justify-content: space-between;
             gap: 12px;
-            padding: 5px 0;
-            border-bottom: 1px solid var(--color-border);
         }
-        .events li:last-child { border-bottom: none; }
-        .events .t { color: var(--color-muted); }
-        .empty { color: var(--color-muted); font-size: 0.9em; }
-
-        /* Mid-size: the results take the trace's room; it is the least essential. */
-        @media (max-width: 1150px) {
-            .live { grid-template-columns: minmax(200px, auto) minmax(0, 1fr); }
-            .live .spark { display: none; }
+        .card {
+            padding: 12px;
+            border: 1px solid var(--color-border);
+            border-radius: var(--radius);
+            background: var(--color-panel);
+            font-size: 0.85em;
         }
-
-        /* Too narrow to fit one screen: stack and scroll normally. */
-        @media (max-width: 900px) {
-            .screen { height: auto; min-height: 0; }
-            .results-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-            .results-row .live { grid-column: 1 / -1; }
-            .live { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-            .live .spark { display: block; }
-            .grid { flex: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
-            .plot3d { flex: none; height: 320px; }
+        .card svg {
+            display: block;
+            width: 100%;
+            height: auto;
         }
+        .card #mount-svg {
+            max-width: 440px;
+            margin: 0 auto;
+        }
+        .card .line {
+            margin: 8px 0 0;
+            font-variant-numeric: tabular-nums;
+        }
+        .card .line .badge { margin-right: 6px; }
+        .card .muted, .muted { color: var(--color-muted); }
+        .card table {
+            width: 100%;
+            margin-top: 8px;
+            border-collapse: collapse;
+            font-variant-numeric: tabular-nums;
+        }
+        .card td {
+            padding: 3px 6px 3px 0;
+            border-top: 1px solid var(--color-border);
+        }
+        .views {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+            gap: 10px;
+            align-items: start;
+        }
+        .views h3 {
+            margin: 0 0 4px;
+            color: var(--color-muted);
+            font-size: 0.85em;
+            font-weight: 600;
+        }
+        .panel {
+            width: 100%;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .panel h2 {
+            margin: 0;
+            color: var(--color-muted);
+            font-size: 0.75em;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+        }
+        .panel h2 a {
+            float: right;
+            color: var(--color-accent-soft);
+            text-decoration: none;
+        }
+        /* The box hugs the image (no black bars): the image is scaled up to the
+           panel's width, or to what the window height leaves (--feed-max-h),
+           at its own aspect ratio (set by fitFeeds() from the frame size). */
+        .feed {
+            --feed-max-h: calc(100dvh - 210px);
+            align-self: center;
+            max-width: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #000;
+            border: 1px solid var(--color-border);
+            border-radius: var(--radius);
+            overflow: hidden;
+        }
+        .feed.empty {
+            align-self: stretch;
+            flex: 1;
+            min-height: 240px;
+        }
+        .feed img {
+            display: block;
+            width: 100%;
+            height: auto;
+        }
+        .feed .placeholder {
+            color: var(--color-muted);
+            font-size: 0.9em;
+            padding: 0 16px;
+            text-align: center;
+        }
+        .result {
+            padding: 12px;
+            border: 1px solid var(--color-border);
+            border-radius: var(--radius);
+            background: var(--color-panel);
+            font-size: 0.85em;
+        }
+        .result .badge {
+            margin: 0 0 10px;
+            font-size: 0.9em;
+        }
+        .result table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        .result td {
+            padding: 3px 0;
+            font-variant-numeric: tabular-nums;
+            overflow-wrap: anywhere;
+        }
+        .result td:first-child {
+            color: var(--color-muted);
+            width: 45%;
+        }
+        [hidden] { display: none !important; }
     </style>
 </head>
 <body>
     <div class="screen">
-        <!-- Default top bar (logo, system status + task, current step),
-             mounted here by /static/js/view-header.js. -->
+        <!-- Default top bar (logo, system status, current step), from view-header.js. -->
         <div id="view-topbar"></div>
 
         <header class="view-header">
-            <h1>Power map</h1>
-            <div class="view-sub" id="view-status">Connecting…</div>
+            <h1>Vision</h1>
+            <div class="view-sub" id="stats">Connecting…</div>
+            <button type="button" class="btn-start" id="toggle" disabled>Start analysis</button>
         </header>
 
-        <div class="banner" id="setup-error" hidden></div>
+        <div class="banner" id="error" hidden></div>
 
-        <div class="results-row">
-            <section class="card live" id="live-card">
-                <div>
-                    <div class="card-title">Power <span>— live</span></div>
-                    <div class="power-value"><span id="power-now">—</span><span class="unit" id="power-unit"></span></div>
-                    <div class="power-delta" id="power-delta">Waiting for the power meter…</div>
+        <div class="layout">
+            <!-- <section class="panel">
+                <h2>Raw <a href="/api/devices/vision/image/raw.jpg?w=1920" target="_blank" rel="noopener">Snapshot &#8599;</a></h2>
+                <div class="feed">
+                    <img data-video="raw" alt="Raw camera frame" hidden>
+                    <div class="placeholder">Press INITIALIZE in the controller to start the camera.</div>
                 </div>
-                <dl class="stats">
-                    <dt>Robot X</dt><dd id="pos-x">—</dd>
-                    <dt>Robot Y</dt><dd id="pos-y">—</dd>
-                    <dt>Cycle min</dt><dd id="cycle-min">—</dd>
-                    <dt>Cycle max</dt><dd id="cycle-max">—</dd>
-                </dl>
-                <div class="spark">
-                    <div class="card-title">Last 10 s <span id="spark-unit">— power</span></div>
-                    <canvas id="chart-spark"></canvas>
+            </section> -->
+            <section class="panel">
+                <h2>Processed <a href="/api/devices/vision/image/processed.jpg?w=1920" target="_blank" rel="noopener">Snapshot &#8599;</a></h2>
+                <div class="feed empty">
+                    <img data-video="processed" alt="Processed frame" hidden>
+                    <div class="placeholder">Waiting for the first analysis.</div>
                 </div>
             </section>
-
-            <section class="card result" id="result-power">
-                <div class="result-label">Power uniformity</div>
-                <div class="result-value">—</div>
-                <div class="result-detail">no cycle yet</div>
-            </section>
-            <section class="card result" id="result-camera">
-                <div class="result-label">Camera inspection</div>
-                <div class="result-value">—</div>
-                <div class="result-detail">no cycle yet</div>
-            </section>
-        </div>
-
-        <div class="grid">
-            <section class="card">
-                <div class="card-title">Live scan <span id="live-caption">— waiting for a cycle</span></div>
-                <canvas id="plot-live" class="plot3d"></canvas>
-            </section>
-            <section class="card">
-                <div class="card-title">Last power map <span id="map-caption">— waiting for a complete cycle</span></div>
-                <canvas id="plot-map" class="plot3d"></canvas>
-            </section>
-        </div>
-
-        <div class="legend">
-            <span id="legend-low">—</span>
-            <div class="colorbar" aria-hidden="true"></div>
-            <span id="legend-high">—</span>
-            <span id="legend-tol"></span>
-            <span class="legend-note">Drag a plot to rotate.</span>
+            <aside class="side">
+                <section class="panel">
+                    <h2>Lens mount</h2>
+                    <div class="card">
+                        <svg id="mount-svg" role="img" aria-label="Lens slots"></svg>
+                    </div>
+                </section>
+                <section class="panel">
+                    <h2>Lens position</h2>
+                    <div class="card">
+                        <div class="views">
+                            <div>
+                                <h3>Across the beam (x, y)</h3>
+                                <svg id="xy-svg" role="img" aria-label="Lens x and y in the beam"></svg>
+                            </div>
+                            <div>
+                                <h3>Along the beam (z) and spot size</h3>
+                                <svg id="z-svg" role="img" aria-label="Lens z and beam diameter"></svg>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            </aside>
+            <!-- <section class="panel">
+                <h2>Latest result</h2>
+                <div class="result">
+                    <span class="badge badge-off" id="verdict">No result yet</span>
+                    <table id="data"></table>
+                </div>
+            </section> -->
         </div>
     </div>
 
-    <section class="card events-card">
-        <div class="card-title">Events <span>— latest first</span></div>
-        <ul class="events" id="events"><li class="empty">No events yet.</li></ul>
-    </section>
-
     <script src="/static/js/view-header.js"></script>
     <script src="/static/js/datahub.js"></script>
-    <script src="plot3d.js"></script>
-    <script src="view.js"></script>
+    <script src="cell.js"></script>
+    <script>
+        // Feeds: MJPEG streams the hub serves from the vision device's cache;
+        // each <img> reopens its stream when the manifest's stream_id changes
+        // (after every INITIALIZE). The result comes from the hub's `result`
+        // channel, the running state from the device's Live data.
+        const DEVICE = 'vision';
+        const stats = document.getElementById('stats');
+        const error = document.getElementById('error');
+        const toggle = document.getElementById('toggle');
+        const verdict = document.getElementById('verdict');
+        const dataTable = document.getElementById('data');
+        const streams = {};
+        let running = null;
+        let liveError = '';
+        let setupError = '';
+
+        function showError() {
+            const text = setupError || liveError;
+            error.hidden = !text;
+            error.textContent = text;
+        }
+
+        function escapeHtml(text) {
+            return String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        function format(value) {
+            if (value === null || value === undefined) return '—';
+            if (typeof value === 'boolean') return value ? 'yes' : 'no';
+            if (typeof value === 'number') return Number.isInteger(value) ? String(value) : String(+value.toFixed(2));
+            if (Array.isArray(value)) return value.map(format).join(', ');
+            if (typeof value === 'object') return JSON.stringify(value);
+            return String(value);
+        }
+
+        // Each feed's box takes the frame's aspect ratio once a frame has arrived
+        // (an MJPEG <img> does not always fire load per frame: checked every second too).
+        function fitFeeds() {
+            document.querySelectorAll('img[data-video]').forEach((img) => {
+                const feed = img.parentElement;
+                const shown = !img.hidden && img.naturalWidth > 0 && img.naturalHeight > 0;
+                feed.classList.toggle('empty', !shown);
+                if (shown) feed.style.setProperty('--feed-ratio', (img.naturalWidth / img.naturalHeight).toFixed(4));
+                if (shown) feed.style.width = 'min(100%, calc(var(--feed-max-h) * var(--feed-ratio)))';
+            });
+        }
+        document.querySelectorAll('img[data-video]').forEach(img => img.addEventListener('load', fitFeeds));
+
+        function refreshFeeds() {
+            fetch('/api/data')
+                .then(r => r.json())
+                .then((manifest) => {
+                    setupError = manifest.setup_error ? `Custom view setup failed: ${manifest.setup_error}` : '';
+                    showError();
+                    document.querySelectorAll('img[data-video]').forEach((img) => {
+                        const name = img.dataset.video;
+                        const video = manifest.active ? (manifest.videos || {})[name] : null;
+                        const placeholder = img.nextElementSibling;
+                        if (!video) {
+                            if (streams[name] !== undefined) img.removeAttribute('src');
+                            delete streams[name];
+                            img.hidden = true;
+                            placeholder.hidden = false;
+                            return;
+                        }
+                        if (video.stream_id !== streams[name]) {
+                            streams[name] = video.stream_id;
+                            img.src = `${video.url}?s=${video.stream_id}`;
+                        }
+                        img.hidden = false;
+                        placeholder.hidden = true;
+                    });
+                    fitFeeds();
+                })
+                .catch(() => { setupError = 'Controller unreachable.'; showError(); })
+                .finally(() => setTimeout(refreshFeeds, 1000));
+        }
+
+        function refreshState() {
+            fetch(`/api/devices/${DEVICE}/live`)
+                .then(r => r.json())
+                .then((live) => {
+                    const t = live.telemetry || {};
+                    const point = (live.io || []).find(p => p.name === 'analysis_running');
+                    running = point ? !!point.value : null;
+                    toggle.disabled = running === null || t.state === 'not initialized';
+                    toggle.textContent = running ? 'Stop analysis' : 'Start analysis';
+                    toggle.className = running ? 'btn-stop' : 'btn-start';
+                    const parts = [t.state || '—'];
+                    if (t.analysis_fps) parts.push(`${t.analysis_fps} analyses/s`);
+                    if (t.analysis_ms !== null && t.analysis_ms !== undefined) parts.push(`${t.analysis_ms} ms each`);
+                    parts.push(`${t.frames || 0} frames`);
+                    if (t.errors) parts.push(`${t.errors} error(s)`);
+                    stats.textContent = parts.join(' · ');
+                    liveError = live.error || (t.errors || t.capture_errors ? (t.last_error ? `Last error: ${t.last_error}` : '') : '');
+                    showError();
+                })
+                .catch(() => { stats.textContent = 'Controller unreachable.'; })
+                .finally(() => setTimeout(refreshState, 1000));
+        }
+
+        function renderResult(result) {
+            if (!result || !verdict || !dataTable) return;   // result panel commented out
+            verdict.className = 'badge ' + (result.ok === true ? 'badge-ok' : result.ok === false ? 'badge-error' : 'badge-off');
+            verdict.textContent = result.ok === true ? 'OK' : result.ok === false ? 'Not found' : 'No verdict';
+            const rows = Object.entries(result.data || {}).map(([key, value]) =>
+                `<tr><td>${escapeHtml(key.replace(/_/g, ' '))}</td><td>${escapeHtml(format(value))}</td></tr>`);
+            rows.push(`<tr><td>analysis</td><td>${escapeHtml(format(result.analysis_ms))} ms (#${result.seq})</td></tr>`);
+            dataTable.innerHTML = rows.join('');
+        }
+
+        toggle.addEventListener('click', () => {
+            toggle.disabled = true;
+            fetch(`/api/devices/${DEVICE}/io`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: 'analysis_running', value: !running }),
+            })
+                .then(r => r.json().then(body => ({ ok: r.ok, body })))
+                .then(({ ok, body }) => { liveError = ok ? '' : (body.message || 'Request refused.'); showError(); })
+                .catch(() => { liveError = 'Controller unreachable.'; showError(); });
+        });
+
+        DataHubClient.poll({
+            channels: ['result', 'lens_pose', 'cell_geometry', 'lens_calibration'],
+            intervalMs: 250,
+            historyS: 30,
+            onData(state) {
+                renderResult(state.latest('result'));
+                if (window.CellView) window.CellView.update(state);
+            },
+        });
+        refreshFeeds();
+        refreshState();
+    </script>
 </body>
 </html>

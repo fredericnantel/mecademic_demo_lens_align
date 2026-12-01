@@ -25,11 +25,12 @@ Steps:
 
 1. x/y calibration (calibrate()): move the lens +/- cal_step_mm along robot x and y and
    measure how the beam moves (rotation, mirroring and scale between robot
-   and camera axes).
-2. focus calibration: step z through +/- z_scan_mm, measuring the beam
-   diameter and centre at each step, then repeat the x/y calibration at a
-   second z, because how far the beam moves per mm of lens depends on the
-   lens-camera distance. Saved to a JSON file and reused (the z scan runs
+   and camera axes), then send the beam to the 4 corners of the target area
+   (cal_span) so the map is measured at the scale of real moves.
+2. focus calibration: step z through the whole z_limits_mm range (or +/-
+   z_scan_mm), measuring the beam diameter and centre at each step, then
+   repeat the x/y calibration near both ends of that range, because how far
+   the beam moves per mm of lens depends on the lens-camera distance. Saved to a JSON file and reused (the z scan runs
    every time; z is tracked from where the lens starts).
    It reports the target radii the lens can reach within z_limits_mm: set
    target_min_radius_um / target_max_radius_um in config.yaml inside that
@@ -85,6 +86,10 @@ from typing import Callable, Optional
 import numpy as np
 
 
+class AlignAborted(RuntimeError):
+    """Raised as soon as should_abort() returns True: no further lens move is sent."""
+
+
 # ---------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------
@@ -101,8 +106,14 @@ class AlignConfig:
     recheck_tolerance: float = 0.05 # recalibrate x/y if the saved calibration predicts the
                                     # delay test move worse than this (fraction)
     match_size: bool = True         # also drive z to match the target diameter
-    z_scan_mm: float = 1.0          # focus calibration scans start z +/- this
-    z_steps: int = 9
+    z_scan_mm: Optional[float] = None  # focus calibration scans start z +/- this; None:
+                                    # the whole z_limits_mm range (alignment uses all of it,
+                                    # so the z coupling is measured, not extrapolated)
+    z_steps: int = 11
+    cal_span: float = 0.3           # x/y calibration also moves the beam to the 4 corners
+                                    # of +/- this fraction of the active area around its
+                                    # centre (where targets are), so the x/y map is
+                                    # measured at the scale of real moves; 0 = off
     z_limits_mm: tuple = (-1.0, 1.0)   # z always stays within start z + this range
     focus_side: Optional[int] = None   # None: stay on the side of focus the lens starts
                                        # on; +1 / -1 to force z above / below focus
@@ -124,6 +135,10 @@ class AlignConfig:
     max_dz_mm: float = 1.0          # largest single z move
     learn: bool = True              # refit the models from every move
     learn_memory: float = 0.9       # weight of each older move (1 = all moves equal)
+    aim_fraction: float = 0.25      # once a move is needed, also correct the position /
+                                    # size that is still within tolerance if it is off by
+                                    # more than this fraction of its tolerance (aim for
+                                    # the middle, not the edge, of both tolerances)
     # run
     n_targets: Optional[int] = None  # stop after this many; None: until the device's
                                      # target sequence is done
@@ -183,10 +198,12 @@ class ResultReader:
     """Waits for fresh analysis results (data["frame"]) and for the beam to
     settle after a move."""
 
-    def __init__(self, get_data: Callable[[], dict], cfg: AlignConfig, poll_s: float = 0.01):
+    def __init__(self, get_data: Callable[[], dict], cfg: AlignConfig, poll_s: float = 0.01,
+                 should_abort: Optional[Callable[[], bool]] = None):
         self.get_data = get_data
         self.cfg = cfg
         self.poll = poll_s
+        self.should_abort = should_abort
         self.delay_s = 0.0               # camera + processing delay (measured in calibrate)
         self._seen = (None, 0.0)         # (frame, when it first appeared)
 
@@ -208,6 +225,8 @@ class ResultReader:
         """First result whose frame number is > after_frame + skip."""
         t0 = time.monotonic()
         while True:
+            if self.should_abort is not None and self.should_abort():
+                raise AlignAborted("aborted while waiting for the beam")
             d = self.get_data()
             if d is not None and d.get("frame", -1) > after_frame + skip:
                 self.arrival(d)
@@ -218,9 +237,14 @@ class ResultReader:
 
     @staticmethod
     def single(d: dict) -> Meas:
+        """One result. Uses this frame's own values (raw_x_um & co.) when the
+        analysis averages over frames (smooth_frames): settling and the
+        stale-frame checks need what each frame saw, and settle() does its
+        own averaging."""
         ok = bool(d.get("found")) and d.get("x_um") is not None
-        return Meas(ok, np.array([d["x_um"], d["y_um"]]) if ok else None,
-                    d.get("diameter_um") if ok else None, bool(d.get("clipped")), d, False)
+        pre = "raw_" if ok and d.get("raw_x_um") is not None else ""
+        return Meas(ok, np.array([d[pre + "x_um"], d[pre + "y_um"]]) if ok else None,
+                    d.get(pre + "diameter_um") if ok else None, bool(d.get("clipped")), d, False)
 
     def settle(self, n: Optional[int] = None, before: Optional[np.ndarray] = None,
                expected_um: Optional[np.ndarray] = None, d_before: Optional[float] = None,
@@ -289,12 +313,13 @@ class LensModel:
     """How the beam moves on the camera (um) when the lens moves, in terms of
     the lens position p = (x, y, z) in mm (relative to where it started):
 
-        f(p) = (J + z*B) @ (x, y) + a*z,   beam shift p0 -> p1 = f(p1) - f(p0)
+        f(p) = (J + z*B) @ (x, y) + a*z + a2*z^2,   shift p0 -> p1 = f(p1) - f(p0)
 
     J (2x2): x/y map (rotation, mirroring, scale) at z = 0; B (2x2): its
     change per mm of z (the beam moves more per mm of lens shift the further
     the lens is from the camera); a (2): sideways shift per mm of z (z axis
-    not quite parallel to the beam).
+    not quite parallel to the beam); a2 (2): its curvature over a long z
+    range.
 
     In terms of position rather than per move: with the lens off-axis, a z
     move also shifts the beam by z*B @ (x, y), which a per-move model gets
@@ -304,16 +329,17 @@ class LensModel:
     `memory` per pair."""
 
     def __init__(self, memory=0.9):
-        self.theta = np.zeros((2, 5))                    # [J | a | B] over phi(p)
-        self.theta0 = np.zeros((2, 5))
-        self.lam = np.full(5, 1e-6)                      # prior strength (none by default)
+        self.theta = np.zeros((2, 6))                    # [J | a | B | a2] over phi(p)
+        self.theta0 = np.zeros((2, 6))
+        self.lam = np.full(6, 1e-6)                      # prior strength (none by default)
+        self.lam[5] = 1.0                                # a2: only if the data show a curve
         self.memory = memory
         self.pairs = []                                  # (phi1 - phi0, c1 - c0)
 
     @staticmethod
     def phi(p):
         x, y, z = p
-        return np.array([x, y, z, z * x, z * y])
+        return np.array([x, y, z, z * x, z * y, z * z])
 
     def add_pair(self, p0, c0, p1, c1, refit=True):
         """Two settled measurements: beam centre c0 at lens p0, c1 at p1."""
@@ -354,7 +380,8 @@ class LensModel:
     def xy_for(self, p0, shift_um, z1):
         """Lens x, y (mm) at height z1 that moves the beam by shift_um from
         where it is with the lens at p0."""
-        rhs = self.f(p0) + np.asarray(shift_um, float) - self.theta[:, 2] * z1
+        rhs = (self.f(p0) + np.asarray(shift_um, float) - self.theta[:, 2] * z1
+               - self.theta[:, 5] * z1 * z1)
         return np.linalg.solve(self.J_at(z1), rhs)
 
     def describe(self, z=0.0):
@@ -381,9 +408,9 @@ class LensModel:
             c = json.load(f)
         B = np.array(c["B"], float)
         J0 = np.array(c["J_at_focus"], float) - z_focus * B
-        self.theta0 = np.zeros((2, 5))
+        self.theta0 = np.zeros((2, 6))
         self.theta0[:, 0:2], self.theta0[:, 3:5] = J0, B
-        self.lam = np.array([strength, strength, 1e-6, strength, strength])
+        self.lam = np.array([strength, strength, 1e-6, strength, strength, 1.0])
         return self.fit()
 
 
@@ -415,23 +442,69 @@ class FocusModel:
     def __init__(self):
         self.zf, self.d0, self.k = 0.0, 0.0, 1.0
         self.points = []                                # (z, D)
+        self.saturated = []                             # per point
+        self.outliers = []                              # (z, D) left out by the last fit
 
-    def add(self, z, d, refit=True):
+    def add(self, z, d, refit=True, saturated=False):
         self.points.append((float(z), float(d)))
+        self.saturated.append(bool(saturated))
         if refit:
             self.fit()
 
+    @staticmethod
+    def _rel_resid(coef, z, d):
+        """|measured - curve| / (D + 20 um): relative, so a 670 um beam and a
+        40 um spot count alike."""
+        q = np.polyval(coef, z)
+        return np.abs(d - np.sqrt(np.maximum(q, 0.0))) / (d + 20.0)
+
     def fit(self):
+        """Robust: the curve most points agree with (best of 3-point curves,
+        least median of residuals), then a least-squares refit on the points
+        that agree. One or a few wrong diameters (e.g. a saturated focused
+        spot measured on a nearby reflection or glow) are left out
+        (self.outliers) instead of bending the whole curve. Saturated points
+        are only used if fewer than 5 others."""
         P = np.array(self.points, float)
         if len(P) < 3:
             raise ValueError("focus calibration: fewer than 3 z positions had a usable beam")
-        a, b, c = np.polyfit(P[:, 0], P[:, 1] ** 2, 2)
+        sat = np.array(self.saturated, bool)
+        use = ~sat if (~sat).sum() >= 5 else np.ones(len(P), bool)
+        z, d = P[:, 0], P[:, 1]
+        inl = use.copy()
+        if use.sum() >= 5:
+            idx = np.nonzero(use)[0]
+            rng = np.random.default_rng(0)
+            trip = np.array([(i, j, k) for i in range(len(idx)) for j in range(i + 1, len(idx))
+                             for k in range(j + 1, len(idx))])
+            if len(trip) > 400:
+                trip = trip[rng.choice(len(trip), 400, replace=False)]
+            best, best_score = None, np.inf
+            for t in trip:
+                zz, dd = z[idx[t]], d[idx[t]]
+                if np.ptp(zz) < 1e-6 or len(set(np.round(zz, 6))) < 3:
+                    continue
+                coef = np.polyfit(zz, dd ** 2, 2)
+                if coef[0] <= 0:
+                    continue
+                score = float(np.median(self._rel_resid(coef, z[use], d[use])))
+                if score < best_score:
+                    best, best_score = coef, score
+            if best is not None:
+                r = self._rel_resid(best, z, d)
+                inl = use & (r <= max(3 * 1.4826 * best_score, 0.06))
+                if inl.sum() < 3:
+                    inl = use.copy()
+        w = 1.0 / (d[inl] + 20.0)                        # fit in relative terms too
+        a, b, c = np.polyfit(z[inl], d[inl] ** 2, 2, w=w / (d[inl] + 20.0))
         if a <= 0:
             raise ValueError("focus calibration: beam size does not change with z as "
                              "expected (increase z_scan_mm?)")
         self.k = float(np.sqrt(a))
         self.zf = float(-b / (2 * a))
         self.d0 = float(np.sqrt(max(c - b * b / (4 * a), 0.0)))
+        self.outliers = [tuple(p) for p, ok, u in zip(self.points, inl, use) if u and not ok]
+        self._inliers = inl
         return self
 
     def _hyp_z(self, d, side):
@@ -440,7 +513,10 @@ class FocusModel:
     def _side_curve(self, side):
         """Measured points on one side, binned in z, diameter made monotonic
         (growing away from focus). Returns (D, z) sorted by D."""
-        P = [(z, d) for z, d in self.points if (z - self.zf) * side >= 0]
+        keep = getattr(self, "_inliers", None)
+        pts = [p for i, p in enumerate(self.points)
+               if keep is None or i >= len(keep) or keep[i]]
+        P = [(z, d) for z, d in pts if (z - self.zf) * side >= 0]
         if len(P) < 2:
             return None
         bins = {}
@@ -488,12 +564,15 @@ class Lens:
     """The robot plus the lens position it has been moved to (mm, relative
     to where it started)."""
 
-    def __init__(self, robot):
+    def __init__(self, robot, should_abort: Optional[Callable[[], bool]] = None):
         self.robot = robot
         self.p = np.zeros(3)
+        self.should_abort = should_abort
 
     def move(self, d):
         d = np.asarray(d, float)
+        if self.should_abort is not None and self.should_abort():
+            raise AlignAborted("aborted: lens move not sent")
         self.robot.move_relative(*d)
         self.p = self.p + d
 
@@ -568,24 +647,70 @@ def _xy_points(reader: ResultReader, lens: Lens, cfg: AlignConfig, chain: "Chain
     lens.go(base)
 
 
+def _xy_span_points(reader: ResultReader, lens: Lens, cfg: AlignConfig, chain: "Chain",
+                    model: "LensModel", log=print):
+    """Move the beam to the 4 corners of +/- cal_span of the active area
+    around its centre (where the targets are), using the small-step x/y map
+    to get there; lens returned. The x/y map is then fitted over the moves
+    alignment really makes, not only +/- cal_step_mm (the response is not
+    perfectly linear). Corners where the beam is lost or clipped are skipped."""
+    if cfg.cal_span <= 0:
+        return
+    base = lens.p.copy()
+    here = reader.settle(cfg.cal_frames)
+    d = here.data
+    if not here.found or not d.get("area_px") or not d.get("x_px"):
+        return
+    um_per_px = d["x_um"] / d["x_px"] if d["x_px"] else None
+    if not um_per_px:
+        return
+    model.fit()
+    x0, y0, w, h = (float(v) * um_per_px for v in d["area_px"])
+    centre = np.array([x0 + w / 2, y0 + h / 2])
+    used = 0
+    for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+        goal = centre + cfg.cal_span * np.array([sx * w, sy * h])
+        xy = model.xy_for(base, goal - here.xy, base[2])
+        if np.hypot(*(xy - base[:2])) > cfg.max_step_mm:
+            continue
+        lens.go([xy[0], xy[1], base[2]])
+        m = reader.settle(cfg.cal_frames)
+        chain.add(lens.p, m, refit=False)
+        used += m.found and m.settled and not m.clipped
+    lens.go(base)
+    m = reader.settle(cfg.cal_frames)
+    chain.add(lens.p, m, refit=False)
+    log(f"  x/y map over the target area: {used} of 4 corners measured")
+
+
 def _focus_points(reader: ResultReader, lens: Lens, cfg: AlignConfig, chain: "Chain",
                   log=print) -> "FocusModel":
     """z scan: diameter (focus model) and centre (lens model) at each step;
-    lens returned."""
+    lens returned. Covers z_limits_mm (or +/- z_scan_mm)."""
     zmin, zmax = cfg.z_limits_mm
+    if cfg.z_scan_mm:
+        zmin, zmax = max(-cfg.z_scan_mm, zmin), min(cfg.z_scan_mm, zmax)
     base = lens.p.copy()
     focus = FocusModel()
-    for z in np.linspace(max(-cfg.z_scan_mm, zmin), min(cfg.z_scan_mm, zmax), cfg.z_steps):
+    seen = []
+    for z in np.linspace(zmin, zmax, cfg.z_steps):
         lens.go(base + [0.0, 0.0, z])
         m = reader.settle(cfg.cal_frames)
         chain.add(lens.p, m, refit=False)
         if m.found and not m.clipped:
-            focus.add(lens.p[2], m.d, refit=False)
+            sat = bool(m.data.get("saturated"))
+            focus.add(lens.p[2], m.d, refit=False, saturated=sat)
+            seen.append(f"{z:+.1f}:{m.d:.0f}{'(sat)' if sat else ''}")
         else:
+            seen.append(f"{z:+.1f}:-")
             log(f"  z {z:+.3f} mm: no usable beam (skipped)")
     lens.go(base)
+    log("z scan (mm:um): " + " ".join(seen))
     focus.fit()
     log("focus calibration: " + focus.describe())
+    if focus.outliers:
+        log("  WARNING: diameters left out of the focus curve (they disagree with the "
+            "others): " + ", ".join(f"z {z:+.1f} mm: {d:.0f} um" for z, d in focus.outliers))
     return focus
 
 
@@ -641,21 +766,24 @@ class Calibration:
 
 
 def calibrate(get_data: Callable[[], dict], robot, cfg: Optional[AlignConfig] = None,
-              log: Callable[[str], None] = print) -> Calibration:
+              log: Callable[[str], None] = print,
+              should_abort: Optional[Callable[[], bool]] = None) -> Calibration:
     """Measure how the beam responds to lens moves; returns a Calibration
     for align(). Targets can be on or off (only the beam is used). The lens
     ends where it started.
 
     get_data : returns the latest analysis data dict.
-    robot    : object with move_relative(dx_mm, dy_mm, dz_mm), blocking."""
+    robot    : object with move_relative(dx_mm, dy_mm, dz_mm), blocking.
+    should_abort : polled while waiting and before every move; True raises
+                   AlignAborted (e.g. context.abort_requested)."""
     cfg = cfg or AlignConfig()
     if not cfg.verbose:
         log = lambda *_: None                            # noqa: E731
-    reader = ResultReader(get_data, cfg)
+    reader = ResultReader(get_data, cfg, should_abort=should_abort)
     reader.next(reader.latest()["frame"])                # device is producing results
 
     zmin, zmax = cfg.z_limits_mm
-    lens = Lens(robot)
+    lens = Lens(robot, should_abort)
     model = LensModel(cfg.learn_memory)
     chain = Chain(model)
     reader.delay_s, test_shift = _measure_delay(reader, lens, cfg, log)
@@ -674,6 +802,7 @@ def calibrate(get_data: Callable[[], dict], robot, cfg: Optional[AlignConfig] = 
             log(f"{cal_path} is from an older version: recalibrating")
     if not saved:
         _xy_points(reader, lens, cfg, chain)             # x/y map at the start z
+        _xy_span_points(reader, lens, cfg, chain, model, log)
     focus, side = None, 1
     if cfg.match_size:
         focus = _focus_points(reader, lens, cfg, chain, log)
@@ -688,16 +817,19 @@ def calibrate(get_data: Callable[[], dict], robot, cfg: Optional[AlignConfig] = 
                 log(f"  the saved x/y calibration is {100 * err:.0f} % off on the test move: "
                     f"recalibrating")
                 saved = False
-                model.theta0 = np.zeros((2, 5))
-                model.lam = np.full(5, 1e-6)
+                model.theta0 = np.zeros((2, 6))
+                model.lam = LensModel(cfg.learn_memory).lam
                 _xy_points(reader, lens, cfg, chain)
     if not saved:
-        if focus is not None:                            # x/y map at a second z
-            z2 = float(np.clip(side * 0.6 * cfg.z_scan_mm, zmin, zmax))
-            if abs(z2) < 0.1:
-                z2 = float(np.clip(-side * 0.6 * cfg.z_scan_mm, zmin, zmax))
-            lens.go([0.0, 0.0, z2])
-            _xy_points(reader, lens, cfg, chain)
+        if focus is not None:
+            # x/y maps near both ends of the z range alignment uses: how the
+            # map changes with z is then measured, not extrapolated
+            zs = (zmin, zmax) if not cfg.z_scan_mm else (-cfg.z_scan_mm, cfg.z_scan_mm)
+            ends = [float(np.clip(0.8 * z, zmin, zmax)) for z in zs]
+            for z2 in [z for z in ends if abs(z) >= 0.1] or [float(np.clip(
+                    0.6 * side * (cfg.z_scan_mm or 1.0), zmin, zmax))]:
+                lens.go([0.0, 0.0, z2])
+                _xy_points(reader, lens, cfg, chain)
             lens.go([0.0, 0.0, 0.0])
         model.fit()
         if cal_path:
@@ -719,7 +851,9 @@ def calibrate(get_data: Callable[[], dict], robot, cfg: Optional[AlignConfig] = 
 
 def align(get_data: Callable[[], dict], robot, calibration: Optional[Calibration] = None,
           cfg: Optional[AlignConfig] = None,
-          log: Callable[[str], None] = print) -> AlignSummary:
+          log: Callable[[str], None] = print,
+          should_abort: Optional[Callable[[], bool]] = None,
+          should_stop: Optional[Callable[[], bool]] = None) -> AlignSummary:
     """Move the lens onto each target in turn.
 
     get_data    : returns the latest analysis data dict.
@@ -727,6 +861,10 @@ def align(get_data: Callable[[], dict], robot, calibration: Optional[Calibration
     calibration : from calibrate(); None calibrates first. The same
                   Calibration can be used for several align() calls (the
                   models keep improving); don't move the lens in between.
+    should_abort: polled while waiting and before every move; True raises
+                  AlignAborted (no further move is sent).
+    should_stop : checked between moves; True ends alignment cleanly
+                  (stopped_because "stop requested").
     Targets must be enabled in the device's params (targets_enabled).
     (align(get_data, robot, cfg) also works: it calibrates first.)"""
     if isinstance(calibration, AlignConfig):             # old call form
@@ -734,7 +872,7 @@ def align(get_data: Callable[[], dict], robot, calibration: Optional[Calibration
     cfg = cfg or AlignConfig()
     if not cfg.verbose:
         log = lambda *_: None                            # noqa: E731
-    reader = ResultReader(get_data, cfg)
+    reader = ResultReader(get_data, cfg, should_abort=should_abort)
     summary = AlignSummary()
 
     # --- targets must be on (device params)
@@ -747,10 +885,11 @@ def align(get_data: Callable[[], dict], robot, calibration: Optional[Calibration
                            "(target_count reached); restart it to align again")
 
     if calibration is None:
-        calibration = calibrate(get_data, robot, cfg, log)
+        calibration = calibrate(get_data, robot, cfg, log, should_abort)
     cal = calibration
     reader.delay_s = cal.delay_s
     cal.lens.robot = robot                               # same robot, maybe a new wrapper
+    cal.lens.should_abort = should_abort
     lens, model, focus, side, cal_path = cal.lens, cal.model, cal.focus, cal.side, cal.cal_path
     chain = cal.chain or Chain(model)
     cal.chain = chain
@@ -792,6 +931,10 @@ def align(get_data: Callable[[], dict], robot, calibration: Optional[Calibration
                 log(f"target {lc['index'] + 1} done: {moves} move(s), centre error "
                     f"{lc['distance_um']:.1f} um, size error {lc['size_error_um']:+.1f} um")
                 cur_index = None
+            if should_stop is not None and should_stop():
+                summary.stopped_because = "stop requested"
+                log("stop requested: no further moves")
+                break
             if not t.get("enabled"):
                 summary.stopped_because = "targets were disabled"
                 break
@@ -853,9 +996,19 @@ def align(get_data: Callable[[], dict], robot, calibration: Optional[Calibration
             # --- one move toward the target, from the settled measurement
             target_xy = np.array([t["x_um"], t["y_um"]])
             err_xy = target_xy - cur.xy
+            err_d = abs(t["diameter_um"] - cur.d)
+            sizing = t.get("match_size", True)
             pos_ok = float(np.hypot(*err_xy)) <= t["tolerance_um"]
-            size_ok = (not t.get("match_size", True)) or \
-                abs(t["diameter_um"] - cur.d) <= t["size_tolerance_um"]
+            size_ok = (not sizing) or err_d <= t["size_tolerance_um"]
+            if not (pos_ok and size_ok) or clipped:
+                # a move is needed anyway: also correct whatever is still within
+                # tolerance but near its edge, so the beam lands in the middle of
+                # both and the small coupling of each move on the other (diameter
+                # changes a little with x/y, centre with z) can't push it out
+                pos_ok = pos_ok and float(np.hypot(*err_xy)) <= \
+                    cfg.aim_fraction * t["tolerance_um"]
+                size_ok = (not sizing) or (size_ok and err_d <= cfg.aim_fraction
+                                           * t["size_tolerance_um"])
             p0 = lens.p.copy()
             dz, d_goal = 0.0, None
             if focus is not None and not size_ok and not clipped:

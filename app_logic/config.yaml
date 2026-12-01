@@ -1,3 +1,19 @@
+# Laser lens alignment demo.
+#
+# A Meca500 (`robot`) with a Tulip gripper picks a lens from a 4-slot holder
+# and holds it in a laser beam; a GigE camera behind it sees the beam spot.
+# `vision` runs beam_analysis.py on every frame (beam edge fit, target circles,
+# enhanced display); the tasks move the lens until the spot matches each
+# target in position and size (beam_alignment.py).
+#
+#   INITIALIZE -> HOME -> START PROD: one lens per cycle (pick, calibrate,
+#   align n_targets targets, put back, next slot).
+#
+# Poses, speeds and alignment settings: context.yaml (Variables tab).
+# Lens bookkeeping: variables held_lens (0 = none) and next_slot.
+
+title: "Laser lens alignment"
+
 # config.yaml
 #
 # Declare every device used by the application under the `devices` key.
@@ -105,6 +121,11 @@
 #   rate_hz: 5.0                 # optional — analysis rate ceiling
 #   capture_timeout_s: 2.0       # optional — seconds to wait for each frame
 #   fault_on_error: false        # optional — true: an exception in the analysis faults the cell
+#   params_file: "analysis_params.yaml"  # optional — params saved from the Features dialog,
+#                                #   applied over analysis_params at every INITIALIZE
+#   editable_params:             # optional — params the Features dialog (Settings > Devices) shows:
+#     threshold: {min: 0, max: 255}   #   a list of names, or name -> {min, max, choices, unit,
+#                                #   group, description, display_name, type}
 #
 # --- Thorlabs PM-series Power Meter (ThorlabsPowerMeter) ---
 #   PM100A/D/USB, PM101-103, PM16x, PM400, PM5020, ... over USB (or TCPIP).
@@ -195,116 +216,222 @@
 #   enabled: true
 #   retention_days: 30           # cycle files older than this are deleted at startup
 
-# ============================================================
-# DEFAULT EXAMPLE CELL — simulated devices, no hardware needed
-# ============================================================
-# Everything below runs out of the box: all three devices are
-# `type: "simulated"`, so INITIALIZE connects instantly and the PROD loop runs
-# a full pick / inspect / place cycle with no robot, feeder, or camera present.
-#
-# To drive real hardware, change a device's `type` and add its connection
-# fields (see the reference list above). The task logic in app_logic/*.py does
-# not need to change: a SimulatedDevice's `.api` accepts any method call, so
-# `robot.api.MovePose(...)` is the same line either way.
-
-manual_actions:
-  - key: "inspect_only"
-    label: "Inspect Part"
-    description: "Run the inspection subroutine on its own, without a full pick/place cycle."
-    confirm_title: "Confirm Inspection"
-    confirm_message: "Run the inspection routine now? Ensure the cell is clear before starting."
-
-  - key: "open_gripper"
-    label: "Open Gripper"
-    description: "Release whatever the gripper is currently holding."
-    confirm_title: "Confirm Gripper Release"
-    confirm_message: "Open the gripper? Any held part will be released immediately."
 
 # ============================================================
-# SEQUENCES (optional)
+# LENS ALIGNMENT CELL
 # ============================================================
-#
-# Declaring the expected step order for a task adds "Step 3 of 7", a progress
-# bar, and greyed-out upcoming steps to the UI. It is entirely optional:
-# without it, steps are still recorded, timed and shown live — you just do not
-# get a position within the sequence.
-#
-# Keys are task function names (prod_cycle, home, shipment, calib) or
-# "manual:<action_key>" for a manual action. Only top-level steps are matched;
-# steps nested inside another step are timed but do not advance the position.
-#
-# Report steps from your task logic with the context manager:
-#
-#     def prod_cycle(devices, context):
-#         with context.step("Pick part from feeder"):
-#             robot.MoveJoints(...)
-#             robot.WaitIdle()
-#         with context.step("Inspect part"):
-#             ...
-#
-# home/shipment/calib receive `context` only if they declare a second
-# parameter — existing one-argument functions keep working unchanged.
-#
-# NOTE: step names must be stable identifiers, not per-part data. Using
-# f"Pick part {serial}" creates a new timing bucket per part; the backend caps
-# this at 200 distinct names and warns, but the statistics become useless.
-#
-# The declared sequence for the shipped example. "Discard rejected part" is the
-# conditional branch taken when inspection fails, so a passing cycle stops at
-# step 4 of 5 — that is expected, not an error.
-sequences:
-  prod_cycle:
-    - Request part from feeder
-    - Pick part
-    - Inspect part
-    - Place part in tray
-    - Discard rejected part
-
-  home:
-    - Open gripper
-    - Move to home position
-
-  shipment:
-    - Open gripper
-    - Move to shipment position
-
-  calib:
-    - Move to calibration pose
-    - Capture calibration image
-    - Solve and store calibration
-
-  "manual:inspect_only":
-    - Move to inspection pose
-    - Capture and evaluate image
 
 devices:
 
-  # --- Robot ---
-  my_meca_robot:
-    type: "simulated"          # change to "mecademic" + ip_address for real hardware
-    connect_delay: 0.3         # pretend the connection takes a moment
-    info:
-      model: "SimulatedMeca500"
-      serial_number: "SIM-ROBOT-0001"
+  robot:
+    type: "mecademic"
+    ip_address: "192.168.0.100"
 
-  # --- Part feeder ---
-  part_feeder:
-    type: "simulated"          # change to "asyril" + ip_address/recipe for real hardware
-    connect_delay: 0.2
-    info:
-      model: "SimulatedAsyrilEyePlus"
-      serial_number: "SIM-FEEDER-0001"
+  gripper:
+    type: "percipio_tulip"
+    ip_address: "192.168.0.102"
+    port: 2000
+    timeout: 2.0
+    travel_time_s: 0.05
+    open_position: 100           # % used by release()
+    close_position: 0            # % used by grip()
 
-  # --- Inspection camera ---
-  inspection_camera:
-    type: "simulated"          # change to "gige_camera" + cti_path for real hardware
-    connect_delay: 0.2
-    info:
-      model: "SimulatedGigECamera"
-      serial_number: "SIM-CAM-0001"
+  camera:
+    type: "gige_camera"          # Teledyne DALSA Genie Nano-C2450
+    cti_path: "/opt/spinnaker/lib/spinnaker-gentl/Spinnaker_GenTL.cti"
+    camera_index: 0
+    autostart_stream: true
+    features_file: "camera_features.yaml"   # ExposureTime etc.; edit from Settings > Devices > camera
+    trigger: "software"          # one frame per TriggerSoftware, fired by `vision` at its rate_hz
 
-  # Uncomment to exercise the fault-handling path: this device randomly reports
-  # faulted, which drives the controller to FAULTED and aborts the running task.
-  # flaky_io:
-  #   type: "simulated"
-  #   fail_rate: 0.02
+  vision:
+    type: "cv_process"
+    camera: "camera"
+    analysis: "beam_analysis:analyze"   # app_logic/beam_analysis.py; all params listed there
+    analysis_params:
+      channel: red               # the colour of the laser
+      pixel_size_um: 3.45
+      area_width: 0.60           # active area: leaves out the lens-clipped edges
+      area_height: 0.60
+      area_center_x: 0.52
+      area_center_y: 0.50
+      detect_snr: 20
+      edge_k: 5
+      edge_end_frac: 0.2         # end of the beam on a ray: below 20 % of its level there
+      smooth_frames: 5           # reported centre / size averaged while the beam is still (1 = off)
+      display: enhanced
+      show_text: false           # true: measurement text on the image
+      axes: true
+      axis_unit: mm
+      flip_y: true
+      # Targets are switched on by the tasks while aligning (and off otherwise);
+      # true here only shows them when no task has switched them.
+      targets_enabled: false
+      target_min_radius_um: 140  # keep inside the reachable range CALIBRATION logs
+      target_max_radius_um: 300
+      target_tolerance_um: 50
+      target_size_tolerance_um: 30
+      target_hold_frames: 5
+      target_match_size: true
+    # Changes saved from Settings > Devices > vision > Features... land here and
+    # are applied over analysis_params at every INITIALIZE (delete the file to go
+    # back to the values above).
+    params_file: "analysis_params.yaml"
+    # The params that dialog shows (Apply = from the next frame; refused while a
+    # task runs, so nothing changes mid-alignment).
+    editable_params:
+      channel:
+        choices: [max, red, green, blue, luma]
+        group: Detection
+        description: Colour plane the beam is measured on (max of R, G, B by default; red for a red laser).
+      detect_snr:
+        {min: 3, max: 500, group: Detection,
+         description: "Integrated SNR a blob needs to count as the beam (pure noise scores ~7)."}
+      edge_k:
+        {min: 1, max: 30, group: Detection,
+         description: "Beam edge = where the profile falls to background + edge_k x noise."}
+      smooth_frames:
+        {type: int, min: 1, max: 30, group: Detection,
+         description: "Centre / size averaged over up to this many frames while the beam is still; restarts the moment it moves. 1 = off. The alignment always uses per-frame values."}
+      edge_end_frac:
+        {min: 0.02, max: 0.6, group: Detection,
+         description: "The beam ends on a ray where it falls below this fraction of its level on that ray (and edge_k x noise)."}
+      area_width:
+        {min: 0.05, max: 1.0, group: Active area, description: "Fraction of the frame width analysed."}
+      area_height:
+        {min: 0.05, max: 1.0, group: Active area, description: "Fraction of the frame height analysed."}
+      area_center_x:
+        {min: 0.0, max: 1.0, group: Active area, description: "Centre of the active area, fraction of the width."}
+      area_center_y:
+        {min: 0.0, max: 1.0, group: Active area, description: "Centre of the active area, fraction of the height."}
+      target_min_radius_um:
+        {min: 10, max: 5000, unit: um, group: Targets, description: "Smallest target radius (keep inside the reachable range CALIBRATION logs)."}
+      target_max_radius_um:
+        {min: 10, max: 5000, unit: um, group: Targets, description: "Largest target radius."}
+      target_tolerance_um:
+        {min: 1, max: 1000, unit: um, group: Targets, description: "Beam centre within this of the target centre."}
+      target_size_tolerance_um:
+        {min: 1, max: 1000, unit: um, group: Targets, description: "Beam diameter within this of the target diameter."}
+      target_hold_frames:
+        {min: 1, max: 100, group: Targets, description: "Consecutive frames on target to complete it."}
+      target_match_size:
+        {group: Targets, description: "Also match the beam size (z), not only its position."}
+      display:
+        choices: [enhanced, raw, none]
+        group: Display
+        description: "enhanced: denoised false colour; raw: the camera frame; none: no image (fastest)."
+      show_text: {group: Display, description: "Measurement text on the image."}
+      axes: {group: Display, description: "Scales on the left and bottom."}
+      axis_unit: {choices: [mm, um, px], group: Display}
+      flip_y: {group: Display, description: "Show the image flipped vertically, to match the physical camera."}
+    autostart: true              # the tasks need the analysis running
+    rate_hz: 10
+    fault_on_error: false
+
+manual_actions:
+  - key: "inspect_once"
+    label: "Inspect once"
+    description: "Analyse the next frame and log the beam position and size."
+    confirm_title: "Inspect once"
+    confirm_message: "Analyse one frame now?"
+
+  - key: "pick_up"
+    label: "Pick up lens"
+    description: "Take the lens from slot next_slot into the gripper."
+    confirm_title: "Pick up lens"
+    confirm_message: "Pick up the lens from slot next_slot? The gripper must be empty."
+
+  - key: "drop_off"
+    label: "Drop off lens"
+    description: "Put the held lens back into its slot (held_lens)."
+    confirm_title: "Drop off lens"
+    confirm_message: "Put the held lens back into its slot?"
+
+  - key: "open_gripper"
+    label: "Open gripper"
+    description: "Open the gripper where the robot is (no robot move). Sets held_lens to 0."
+    confirm_title: "Open gripper"
+    confirm_message: "Open the gripper here? A held lens will be released where the robot is."
+
+  - key: "close_gripper"
+    label: "Close gripper"
+    description: "Close the gripper where the robot is (no robot move). Sets held_lens to next_slot if it was 0."
+    confirm_title: "Close gripper"
+    confirm_message: "Close the gripper here? held_lens will be set to next_slot."
+
+  - key: "align_once"
+    label: "Align once"
+    description: "Held lens into the beam, calibrate, align n_targets targets. The lens stays held."
+    confirm_title: "Align once"
+    confirm_message: "Move the held lens into the beam and align it?"
+
+  - key: "clear_display"
+    label: "Clear logo"
+    description: "Back to the live display (the drawn M is otherwise held until the next calibration)."
+    confirm_title: "Clear logo"
+    confirm_message: "Return the display to the live view?"
+
+  - key: "save_frames"
+    label: "Save frames"
+    description: "Save the next 20 camera frames (lossless, active area) to app_logic/captures/ for tuning the beam analysis. No robot move."
+    confirm_title: "Save frames"
+    confirm_message: "Save the next 20 camera frames?"
+
+  - key: "next_target"
+    label: "Skip target"
+    description: "Skip the current target circle."
+    confirm_title: "Skip target"
+    confirm_message: "Skip to the next target?"
+
+  - key: "reset_targets"
+    label: "Reset targets"
+    description: "Start the target sequence over."
+    confirm_title: "Reset targets"
+    confirm_message: "Start the target sequence over?"
+
+  - key: "show_targets"
+    label: "Show targets"
+    description: "Show the target circles until the next alignment or HOME."
+    confirm_title: "Show targets"
+    confirm_message: "Show the target circles?"
+
+  - key: "hide_targets"
+    label: "Hide targets"
+    description: "Hide the target circles."
+    confirm_title: "Hide targets"
+    confirm_message: "Hide the target circles?"
+
+sequences:
+  prod_cycle:
+    - Pick lens
+    - Move to beam
+    - Calibrate
+    - Align
+    - Draw logo
+    - Return lens
+
+  home:
+    - Hide targets
+    - Set up motion
+    - Park
+
+  shipment:
+    - Set up motion
+    - Park
+    - Open gripper
+
+  calib:
+    - Move to beam
+    - Calibrate
+
+  "manual:open_gripper":
+    - Open gripper
+
+  "manual:close_gripper":
+    - Close gripper
+
+  "manual:align_once":
+    - Move to beam
+    - Calibrate
+    - Align
+    - Draw logo

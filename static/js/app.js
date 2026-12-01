@@ -2039,15 +2039,15 @@ function renderFeatures() {
     const writableOnly = document.getElementById('features-writable').checked;
     const locked = !!data.locked;
 
-    document.getElementById('features-source').textContent = data.source === 'file'
+    document.getElementById('features-source').textContent = data.source_note || (data.source === 'file'
         ? `Saved to ${data.file}`
-        : 'From config.yaml (features:). Set features_file to save changes from here.';
+        : 'From config.yaml (features:). Set features_file to save changes from here.');
     const unsaved = document.getElementById('features-unsaved');
     unsaved.hidden = !data.unsaved;
     unsaved.textContent = `${data.unsaved} unsaved`;
     const save = document.getElementById('features-save');
     save.disabled = locked || !data.can_save || !data.unsaved;
-    save.title = data.can_save ? '' : 'Set features_file in config.yaml to save from here.';
+    save.title = data.can_save ? '' : (data.source_note || 'Set features_file in config.yaml to save from here.');
     document.getElementById('features-discard').disabled = locked || !data.unsaved;
     const lockHint = document.getElementById('features-lock');
     lockHint.hidden = !locked;

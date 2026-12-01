@@ -39,6 +39,8 @@ class AppContext:
         self.steps = steps
         self.metrics = metrics
         self.data = data
+        # (owner, stopped, aborted) of the running task; see _bind_task().
+        self._task_flags = None
 
     # --- Params & variables -------------------------------------------
 
@@ -97,7 +99,38 @@ class AppContext:
         """Latest value of a channel — how task code reads a device owned by a data source."""
         return self.data.latest(channel, default)
 
+    # --- Stop / abort ---------------------------------------------------
+
+    def stop_requested(self) -> bool:
+        """True once STOP (or ABORT) was asked for the running task.
+
+        PROD stops by itself between cycles; long task code (a loop inside
+        one cycle) can poll this to end early at a safe point.
+        """
+        flags = self._task_flags
+        return bool(flags and flags[1]())
+
+    def abort_requested(self) -> bool:
+        """True once ABORT was asked for the running task.
+
+        ABORT clears the robots' motion queues, but code waiting on something
+        else (a camera, a sensor) would carry on and send the next move: poll
+        this before moving and raise if it is set.
+        """
+        flags = self._task_flags
+        return bool(flags and flags[2]())
+
     # --- Framework ----------------------------------------------------
+
+    def _bind_task(self, owner, stopped, aborted) -> None:
+        """Called by the task runner when a task starts: the flags above follow it."""
+        self._task_flags = (owner, stopped, aborted)
+
+    def _unbind_task(self, owner) -> None:
+        """Called when *owner* finishes; a no-op if another task is bound since."""
+        flags = self._task_flags
+        if flags is not None and flags[0] is owner:
+            self._task_flags = None
 
     def apply_event(self, event: str) -> None:
         """Record a lifecycle event (initialize, prod_start, prod_stop, abort, fault).

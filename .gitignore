@@ -226,3 +226,6 @@ accessories_api/
 
 # Runtime values saved by the context (see app_logic/context.yaml)
 *.state.json
+
+# Raw camera frames saved by the "Save frames" manual action (large)
+app_logic/captures/
