@@ -1,0 +1,7 @@
+# Analysis params of `vision`, written by the app (Settings > Devices > vision > Features > Save).
+# Applied over config.yaml's analysis_params at every INITIALIZE. Edit by hand, then INITIALIZE.
+area_width: 0.55
+area_height: 0.55
+smooth_frames: 5
+target_max_radius_um: 250
+target_min_radius_um: 120

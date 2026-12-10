@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "saved_at": "2026-12-02T19:11:09.470479+00:00",
+  "source": "context.yaml",
+  "values": {
+    "params": {
+      "cart_lin_vel": 25.0,
+      "cart_acc": 25.0,
+      "n_slots": 4,
+      "gripper_open_wait_s": 5.0,
+      "gripper_close_wait_s": 2.0,
+      "n_targets": 5,
+      "z_limit_mm": 5.0,
+      "z_scan_mm": 0.0,
+      "max_dz_mm": 10.0,
+      "max_step_mm": 5.0,
+      "cal_step_mm": 0.85,
+      "target_timeout_s": 120.0,
+      "draw_logo": true,
+      "logo_width_frac": 0.6,
+      "logo_spot_um": 0.0,
+      "logo_stroke_s": 2.5
+    },
+    "variables": {
+      "held_lens": 0,
+      "next_slot": 2,
+      "lenses_aligned": 3,
+      "targets_completed": 15
+    }
+  }
+}

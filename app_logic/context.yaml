@@ -1,0 +1,201 @@
+# context.yaml  (optional)
+#
+# Params and variables shared by every task function through `context`, and
+# edited from the Variables tab. Delete this file and the app still runs:
+# context.get_param("x", default) then returns the default, the Variables tab
+# explains how to re-enable it, and steps/metrics are unaffected.
+#
+# The file has 3 sections:
+# 1) settings   -> default reset policy
+# 2) params     -> tunable inputs read by task logic
+# 3) variables  -> runtime values task logic carries between calls
+#
+# Notes:
+# - This file is only read, never rewritten, so comments here are safe.
+# - Values of entries marked `persist: true` are saved to context.state.json
+#   next to this file and restored on the next start. Delete that file to
+#   start again from the defaults.
+# - Only existing entries can be edited from the UI/API; add new ones here.
+# - Types are enforced: a value that cannot be read as the entry's type is
+#   rejected.
+# - Step sequences ("Step 3 of 5") are declared in config.yaml.
+
+settings:
+  # Events that reset an entry back to its `default`, for entries that do not
+  # define their own `reset_on`.
+  # Events: initialize, prod_start, prod_stop, abort, fault
+  # Use `none` (or [none]) to disable resets by default.
+  default_reset_events: none
+
+params:
+  # --- Motion -----------------------------------------------------------------
+  cart_lin_vel:
+    type: float
+    default: 25.0
+    editable_when_idle: true
+    persist: true
+    description: Cartesian linear speed for transfers (pick up, drop off, to the beam, park), mm/s.
+  cart_acc:
+    type: float
+    default: 25.0
+    editable_when_idle: true
+    persist: true
+    description: Cartesian acceleration for transfers (pick up, drop off, to the beam, park), % of the maximum.
+  beam_lin_vel:
+    type: float
+    default: 25.0
+    editable_when_idle: true
+    persist: true
+    description: Cartesian linear speed in front of the camera (calibration, alignment moves, logo except its timed strokes), mm/s.
+  beam_acc:
+    type: float
+    default: 25.0
+    editable_when_idle: true
+    persist: true
+    description: Cartesian acceleration in front of the camera (calibration, alignment, logo), % of the maximum.
+
+  # --- Poses -----------------------------------------------------------------
+  # The tool frame and poses are ROBOT variables now, set by the robot program
+  # "init" (run before they are read): trf, slot1_pose (gripper down on the lens
+  # in slot 1), slot1_pose_up (above slot 1), slot_pitch (pose offset slot to slot),
+  # slot_sideways_dist (slide onto / off the lens at the slot; not set = none), align_pose,
+  # park_pose (not set = above slot 1), shipment (SHIPMENT position in JOINT angles, reached
+  # with MoveJoints after the park pose; SHIPMENT faults if not set). See lens_cell.ROBOT_VARS.
+  n_slots:
+    type: int
+    default: 4
+    editable_when_idle: true
+    persist: true
+    description: Number of lens slots; next_slot cycles 1 to n_slots.
+
+  # --- Gripper ----------------------------------------------------------------
+  gripper_open_wait_s:
+    type: float
+    default: 5.0
+    editable_when_idle: true
+    persist: true
+    description: Pause after opening the gripper.
+  gripper_close_wait_s:
+    type: float
+    default: 2.0
+    editable_when_idle: true
+    persist: true
+    description: Pause after closing the gripper on a lens.
+
+  # --- Alignment (beam_alignment.AlignConfig) ---------------------------------
+  n_targets:
+    type: int
+    default: 5
+    editable_when_idle: true
+    persist: true
+    description: Targets aligned per lens. 0 = until the target sequence is done (target_count).
+  z_limit_mm:
+    type: float
+    default: 5.0
+    editable_when_idle: true
+    persist: true
+    description: The lens z stays within align_pose +/- this, or, once start_beam_diameter_um is reached, within the sized pose +/- this (up to 2x this from align_pose). CHECK THE LENS CANNOT REACH THE CAMERA.
+  z_scan_mm:
+    type: float
+    default: 0.0
+    editable_when_idle: true
+    persist: true
+    description: Focus calibration scans z +/- this around align_pose. 0 = the whole z_limit_mm range (recommended - alignment uses all of it).
+  max_dz_mm:
+    type: float
+    default: 10.0
+    editable_when_idle: true
+    persist: true
+    description: Largest single z move while aligning.
+  max_step_mm:
+    type: float
+    default: 5.0
+    editable_when_idle: true
+    persist: true
+    description: Largest single x/y move while aligning.
+  cal_step_mm:
+    type: float
+    default: 0.75
+    editable_when_idle: true
+    persist: true
+    description: x/y calibration move; the beam must stay inside the active area.
+  target_timeout_s:
+    type: float
+    default: 120.0
+    editable_when_idle: true
+    persist: true
+    description: Give up a target after this long (the cycle then returns the lens).
+  start_beam_diameter_um:
+    type: float
+    default: 0.0
+    editable_when_idle: true
+    persist: true
+    description: Beam diameter wanted at the start of calibration, um. If the lens gives a beam further than start_beam_tolerance_um from it, calibration first moves the lens in z (searching within z_limit_mm of align_pose) to get it; once reached, the z limits are z_limit_mm around that sized pose. Not reached = FAULT (the lens stays in the gripper at the best z found). Later lenses of the same PROD run start from that pose. 0 = off.
+  start_beam_tolerance_um:
+    type: float
+    default: 30.0
+    editable_when_idle: true
+    persist: true
+    description: How close to start_beam_diameter_um the starting beam must be, um.
+  no_lens_diameter_um:
+    type: float
+    default: 1250.0
+    editable_when_idle: true
+    persist: true
+    description: A beam larger than this at the start of calibration means no lens is in the beam (raw laser). PROD then puts the lens back anyway, skips that slot for the rest of the run and goes on; other tasks fault. 0 = off.
+
+  # --- Logo (after alignment) -------------------------------------------------
+  draw_logo:
+    type: bool
+    default: true
+    editable_when_idle: true
+    persist: true
+    description: After each alignment, the beam draws the Mecademic M; the display holds it until the next calibration.
+  logo_width_frac:
+    type: float
+    default: 0.6
+    editable_when_idle: true
+    persist: true
+    description: Width of the M, as a fraction of the active area's width (its height follows the logo's shape).
+  logo_spot_um:
+    type: float
+    default: 0.0
+    editable_when_idle: true
+    persist: true
+    description: Beam diameter used to draw the M, um (line thickness). 0 = automatic, the logo's own thickness (0.146 x the M's width). Any other value is the diameter itself, not added to the automatic one.
+  logo_stroke_s:
+    type: float
+    default: 2.5
+    editable_when_idle: true
+    persist: true
+    description: Duration of each of the 4 strokes. Slower = more camera frames per stroke = a smoother line.
+
+variables:
+  held_lens:
+    type: int
+    default: 0
+    editable_when_idle: true
+    reset_on: none
+    persist: true
+    description: Slot of the lens in the gripper, 0 = none. Set by Pick up, cleared by Drop off. Correct it by hand if the gripper was emptied manually.
+  next_slot:
+    type: int
+    default: 1
+    editable_when_idle: true
+    reset_on: none
+    persist: true
+    description: Slot the next PROD cycle (or Pick up) takes its lens from. Advances 1 to n_slots after each cycle.
+  lenses_aligned:
+    type: int
+    default: 0
+    editable_when_idle: false
+    reset_on: prod_start
+    persist: true
+    description: Lenses aligned and put back since PROD start.
+  targets_completed:
+    type: int
+    default: 0
+    editable_when_idle: false
+    reset_on: prod_start
+    persist: true
+    description: Targets completed since PROD start.
