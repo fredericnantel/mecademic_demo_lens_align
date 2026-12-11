@@ -277,9 +277,15 @@
         let liveError = '';
         let setupError = '';
 
+        // The red error banner is disabled on request (OpenCV / analysis errors
+        // flashing over the demo view). Errors still go to the browser console.
+        const SHOW_ERROR_BANNER = false;
+        let lastLoggedError = '';
         function showError() {
             const text = setupError || liveError;
-            error.hidden = !text;
+            if (text && text !== lastLoggedError) console.warn('[vision view]', text);
+            lastLoggedError = text;
+            error.hidden = !(SHOW_ERROR_BANNER && text);
             error.textContent = text;
         }
 
